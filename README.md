@@ -6,14 +6,15 @@ A clickable, front-end-only ecommerce prototype for a New Zealand business selli
 
 ## What's in it
 
-- **Brand:** Kauri & Brass, Turning Supply Co. The logo is a turned spindle in brass on a walnut disc. The palette is walnut, brass and cream, with kawakawa green for shipping and success messages and rimu red for errors. Type is Fraunces with IBM Plex Sans and IBM Plex Mono.
+- **Brand:** Kauri & Brass, Turning Supply Co. The logo is a turned spindle in brass on a walnut disc. The look is a "workshop catalogue": warm paper and walnut ink, with brass kept for key actions such as Add to cart. Pages use hairline rules and a steel-rule tick pattern. Kawakawa green marks shipping and success messages, and rimu red marks errors. Type is Besley (a Clarendon-style slab serif) for display, Archivo for the interface (with a condensed cut for labels) and IBM Plex Mono for SKUs.
+- **Homepage:** hero with a shoppable "Shop the finish" tag, then a promise strip, the range grouped into Make / Tools / Finish, and a "Start here" path built around the Pen Turning Starter Set. After that come the pen kit finder, best sellers, a "matched parts" section (kit + bushings + drill + mandrel, added in one tap), the gallery, bulk pricing with your usuals, and shipping.
 - **Catalogue:** 135 sample products (248 SKUs) across 9 categories, tagged by kit, tube size, plating and fit.
 - **Discovery:**
-  - Mega menu.
+  - Mega menu grouped into departments, plus a mobile menu with shortcuts to reorder, quick order and saved items.
   - Search with suggestions and synonyms ("glue" finds CA).
   - Faceted filters that show a count for each option.
   - Grid view and a list view with quick add.
-- **Product pages:** plating swatches, tier pricing table, and "Complete the kit" (matching bushings, drill and mandrel added in one tap). Consumables have a restock option.
+- **Product pages:** a sticky buy bar once the main button scrolls away, plating swatches, a "Buy more, pay less" tier table, and "Complete the kit" (matching bushings, drill and mandrel added in one tap). Consumables have a restock option.
 - **Repeat purchase:**
   - "Your usuals" built from order history.
   - Reorder all on any past order.
@@ -35,9 +36,10 @@ assets/js/art.js       generated SVG product illustrations
 assets/js/app.js       router, views, cart, search, checkout
 assets/img/            lifestyle photos (WebP, credited on the About page)
 tests/data.test.mjs    catalogue integrity check (unique SKUs, valid references, art renders)
+tests/flow.py          browser flow checks, desktop + mobile (Playwright for Python)
 ```
 
-Run locally: `npm start` (Python static server on :8080), then open http://localhost:8080. Run the check with `npm test`.
+Run locally: `npm start` (Python static server on :8080), then open http://localhost:8080. `npm test` runs the catalogue integrity check. With the server running, `npm run test:flow` runs 79 browser checks with Playwright for Python at 1440px and 390px: navigation, search, filters, the product page, cart, checkout, reorder and quick order.
 
 Deploys on push to `main` via `.github/workflows/deploy.yml`.
 

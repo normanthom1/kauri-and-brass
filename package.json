@@ -5,6 +5,7 @@
   "description": "Kauri & Brass: woodturning supplies ecommerce prototype (static, no build step)",
   "scripts": {
     "start": "python -m http.server 8080",
-    "test": "node tests/data.test.mjs"
+    "test": "node tests/data.test.mjs",
+    "test:flow": "python tests/flow.py"
   }
 }

@@ -3,12 +3,23 @@
 Client-facing ecommerce prototype for a NZ woodturning tools/parts/consumables business.
 Resume from here after a context reset.
 
-## Decisions
+## Redesign v2 (2026-11-30): "workshop catalogue"
+Full visual and UX redesign of the front end. The catalogue data, pricing logic, cart, checkout and quick order are unchanged.
+- **Why:** v1 worked but looked templated. It had four stacked header bars, nine homepage sections of equal weight, a "Welcome back" block shown to first-time visitors, busy cards and photos buried low on the page. The mobile homepage was 10.7k px tall.
+- **Type:** Besley (Clarendon slab, display, latin-ext for macrons) + Archivo (UI; `font-stretch: 80%` for stamped labels) + IBM Plex Mono (SKUs). Lining numerals forced because Besley defaults to old-style.
+- **Palette:** paper #f2ede4 / #e9e2d5, ink #1b1611, night #16120e, brass #c08c31 (fills, dark text) / brass-ink #835a13 (text), kawakawa #24473a, rimu #9a3a22. All text pairs checked at 4.5:1 or better.
+- **Chrome:** one announcement bar (shipping + prototype stamp + currency) and a sticky header with Shop (mega menu grouped Make / Tools / Finish), Pen kits, Blanks, Start here and Reorder. The mobile tab bar is gone; mobile has menu, search toggle and cart.
+- **Homepage:** hero with a shoppable tag, a promise strip, the range index, a "Start here" starter-set section (dark), the kit finder, best sellers, matched parts ("Add all four"), the gallery, bulk pricing + your usuals, and shipping. On mobile: 4 best sellers, and the gallery and kit finder become swipe rows.
+- **Product page:** category kicker, tier table moved next to the buy button, open description and specs instead of accordions, sticky buy bar (scroll-based).
+- **Files:** index.html, assets/css/styles.css (rewritten), assets/js/app.js (home, card, product page, chrome/nav, about, prototype views; `DEPTS`, `SETUP`, `toggleSearch`, `watchBuy`, `data-add-set`), README.md, tests/flow.py (new), package.json (`test:flow`).
+- **Validation:** `npm test` ok; `tests/flow.py` 79/79 at 1440 and 390, no console errors, no horizontal overflow on 18 routes.
+
+## Decisions (v1)
 - **Brand:** Kauri & Brass — Turning Supply Co. (web search found no existing NZ business with this name).
   Kauri = iconic NZ timber, Brass = pen-kit tubes/fittings. Tagline: "Everything between the blank and the finished piece."
 - **Palette:** walnut #1E1813 / #2B221B, brass #C8963F (accent, dark text on it), brass-ink #8A6020 (links), cream #FBF8F3 bg,
   sand #E6DCCB borders, kawakawa green #2F5D4A (shipping/success), rimu red #A23A22 (sale/errors).
-- **Type:** Fraunces (display serif) + IBM Plex Sans (UI) + IBM Plex Mono (SKUs/specs). Google Fonts.
+- **Type (v1, superseded):** Fraunces + IBM Plex Sans + IBM Plex Mono.
 - **Stack:** zero-build vanilla HTML/CSS/ES modules, hash router (works on GitHub Pages with no 404 hacks),
   localStorage for cart/saved/orders (no PII stored). Deployed via GitHub Actions Pages workflow (same pattern as user's other client prototypes).
 - **Product imagery:** generated SVG product illustrations (`assets/js/art.js`) — consistent, honest (no copied supplier photos).
@@ -40,10 +51,12 @@ Resume from here after a context reset.
 
 ## Notes for next session
 - Local dev: `python -m http.server 8931` (port 8765 is the user's Job Finder app, don't use it).
-- Test scripts used during the build lived in the session scratchpad (flow.py / shots.py, Playwright Python); re-create if needed.
+- Browser flow checks now live in `tests/flow.py` (`BASE=http://localhost:8931/ python tests/flow.py`).
 - Git Bash mangles `#/route` args → prefix commands with `MSYS_NO_PATHCONV=1`.
 
 ## Outstanding / next steps
+- Real product photography would lift the v2 cards most; the layout already gives images square, generous frames.
+- Lifestyle photos are CC-licensed community shots, not NZ-specific. Commission or source NZ workshop photography for the hero and "Start here".
 - Re-check the product range against penkitsmall.com with the Chrome extension connected (couldn't access in this session).
 - Replace generated product illustrations with real photography.
 - Live integrations: Airtable catalogue sync, Stripe Checkout + webhook, invoicing (Stripe Invoicing/Xero), shipping label tool.
