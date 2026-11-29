@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Kauri &amp; Brass | Woodturning Supplies, New Zealand</title>
+  <meta name="description" content="Pen kits, turning tools, abrasives and finishes for woodturners. Priced in NZD, dispatched within one working day, shipped NZ-wide and worldwide.">
+  <meta name="theme-color" content="#1e1813">
+  <meta property="og:title" content="Kauri & Brass | Woodturning Supplies NZ">
+  <meta property="og:description" content="Everything between the blank and the finished piece.">
+  <meta property="og:image" content="assets/img/bowl-turquoise.webp">
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css">
+  <link rel="preload" as="image" href="assets/img/bowl-turquoise.webp">
+  <script type="module" src="assets/js/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="mark" viewBox="0 0 48 48">
+      <circle cx="24" cy="24" r="23" fill="#2b221b"/>
+      <circle cx="24" cy="24" r="19.5" fill="none" stroke="#c8963f" stroke-opacity=".45" stroke-width=".8"/>
+      <circle cx="24" cy="24" r="16.5" fill="none" stroke="#c8963f" stroke-opacity=".25" stroke-width=".6"/>
+      <path fill="#d6a44b" d="M24 8.5c2.6 0 3.7 2 3.1 3.6-.4 1.2-1.4 2-1.6 2.8 3.4.7 5.3 2.9 5.3 5.3 0 2.4-2.4 3.5-4.2 4.1-.4 2.2.3 4.4 2.4 6.1 1.6 1.3 2.7 2.6 2.7 4.3v2.8H16.3v-2.8c0-1.7 1.1-3 2.7-4.3 2.1-1.7 2.8-3.9 2.4-6.1-1.8-.6-4.2-1.7-4.2-4.1 0-2.4 1.9-4.6 5.3-5.3-.2-.8-1.2-1.6-1.6-2.8-.6-1.6.5-3.6 3.1-3.6Z"/>
+      <path fill="#2b221b" fill-opacity=".35" d="M24 8.5c2.6 0 3.7 2 3.1 3.6-.4 1.2-1.4 2-1.6 2.8 3.4.7 5.3 2.9 5.3 5.3 0 2.4-2.4 3.5-4.2 4.1-.4 2.2.3 4.4 2.4 6.1 1.6 1.3 2.7 2.6 2.7 4.3v2.8H24Z"/>
+    </symbol>
+  </svg>
+
+  <div class="demo-bar" role="note">Prototype: sample products, prices and stock levels. No real orders, payments or personal details are processed. <a href="#/prototype">About this prototype</a></div>
+
+  <div class="topbar">
+    <div class="wrap">
+      <ul>
+        <li><svg class="icon"><use href="#i-truck"/></svg> Free NZ shipping on orders over $100</li>
+        <li><svg class="icon"><use href="#i-clock"/></svg> Order by 2pm for same-day dispatch</li>
+        <li><svg class="icon"><use href="#i-globe"/></svg> Tracked worldwide delivery</li>
+      </ul>
+      <div class="topbar-links">
+        <a href="#/help">Help &amp; contact</a>
+        <a href="#/shipping">Shipping</a>
+        <a href="#/quick-order">Quick order</a>
+        <label class="sr-only" for="cur">Display currency</label>
+        <select id="cur" class="keep" aria-label="Display currency"></select>
+      </div>
+    </div>
+  </div>
+
+  <header class="site-header">
+    <div class="wrap">
+      <button class="icon-btn menu-btn" data-open="menu" aria-label="Open menu"><svg class="icon"><use href="#i-menu"/></svg></button>
+      <a class="logo" href="#/" aria-label="Kauri &amp; Brass home">
+        <svg aria-hidden="true"><use href="#mark"/></svg>
+        <span class="logo-word"><span class="logo-name">Kauri <em>&amp;</em> Brass</span><span class="logo-sub">Turning Supply Co.</span></span>
+      </a>
+      <div class="search" role="search">
+        <form id="search-form" autocomplete="off">
+          <label class="sr-only" for="q">Search products</label>
+          <input id="q" name="q" type="search" placeholder="Search kits, bushings, CA glue, SKU…" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list">
+          <button type="submit" aria-label="Search"><svg class="icon icon-sm"><use href="#i-search"/></svg></button>
+        </form>
+        <div class="suggest" id="suggest" role="listbox" hidden></div>
+      </div>
+      <nav class="header-actions" aria-label="Account and cart">
+        <a class="icon-btn" href="#/quick-order" title="Quick order by SKU"><svg class="icon"><use href="#i-clipboard"/></svg><span class="sr-only">Quick order</span></a>
+        <a class="icon-btn" href="#/account" title="My workshop: orders and reorder"><svg class="icon"><use href="#i-user"/></svg><span class="sr-only">My workshop</span></a>
+        <a class="icon-btn" href="#/saved" title="Saved items"><svg class="icon"><use href="#i-heart"/></svg><span class="sr-only">Saved items</span><span class="count" data-count="saved"></span></a>
+        <button class="icon-btn" data-open="cart" title="Cart"><svg class="icon"><use href="#i-bag"/></svg><span class="sr-only">Cart</span><span class="count" data-count="cart"></span></button>
+      </nav>
+    </div>
+  </header>
+  <nav class="catnav" aria-label="Product categories"><div class="wrap"><ul id="catnav"></ul></div></nav>
+
+  <main id="main" tabindex="-1"></main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="foot-top">
+        <div class="foot-brand">
+          <a class="logo" href="#/"><svg aria-hidden="true"><use href="#mark"/></svg><span class="logo-word"><span class="logo-name">Kauri <em>&amp;</em> Brass</span><span class="logo-sub">Turning Supply Co.</span></span></a>
+          <p>Tools, parts and consumables for woodturners, chosen by turners and sent from our workshop in Tauranga, Aotearoa New Zealand.</p>
+          <div class="paymarks" aria-label="Accepted payments"><span class="paymark">VISA</span><span class="paymark">Mastercard</span><span class="paymark">AMEX</span><span class="paymark">Apple Pay</span><span class="paymark">G Pay</span><span class="paymark">Afterpay</span></div>
+        </div>
+        <div><h3>Shop</h3><ul id="foot-cats"></ul></div>
+        <div><h3>Help</h3><ul>
+          <li><a href="#/shipping">Shipping &amp; delivery</a></li>
+          <li><a href="#/help#returns">Returns &amp; warranty</a></li>
+          <li><a href="#/help#faq">FAQs</a></li>
+          <li><a href="#/quick-order">Quick order by SKU</a></li>
+          <li><a href="#/account">Reorder &amp; order history</a></li>
+          <li><a href="#/about">About us &amp; photo credits</a></li>
+        </ul></div>
+        <div><h3>Contact</h3><ul class="foot-contact">
+          <li><svg class="icon"><use href="#i-mail"/></svg><a href="#/help">hello@kauriandbrass.co.nz</a></li>
+          <li><svg class="icon"><use href="#i-phone"/></svg><span>0800 000 000 (placeholder)</span></li>
+          <li><svg class="icon"><use href="#i-clock"/></svg><span>Mon–Fri 8:30am–5pm NZT</span></li>
+          <li><svg class="icon"><use href="#i-pin"/></svg><span>Workshop pickup, Tauranga (by appointment)</span></li>
+        </ul></div>
+      </div>
+      <div class="foot-bottom">
+        <span>© 2026 Kauri &amp; Brass Turning Supply Co. (proposed brand). Prices in NZD incl. GST.</span>
+        <span><a href="#/prototype">About this prototype</a> · <a href="#/about">Photo credits</a></span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="sheet-backdrop" hidden></div>
+  <aside class="menu-sheet" id="menu-sheet" aria-label="Menu" hidden></aside>
+  <aside class="cart-drawer" id="cart-drawer" aria-label="Cart" hidden></aside>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <nav class="tabbar" aria-label="Quick navigation">
+    <a href="#/"><svg class="icon"><use href="#i-home"/></svg>Home</a>
+    <button data-open="menu"><svg class="icon"><use href="#i-layers"/></svg>Shop</button>
+    <a href="#/quick-order"><svg class="icon"><use href="#i-clipboard"/></svg>Quick order</a>
+    <a href="#/account"><svg class="icon"><use href="#i-refresh"/></svg>Reorder</a>
+    <a href="#/cart"><svg class="icon"><use href="#i-bag"/></svg>Cart<span class="count" data-count="cart"></span></a>
+  </nav>
+</body>
+</html>
