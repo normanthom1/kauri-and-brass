@@ -32,11 +32,11 @@ Resume from here after a context reset.
 - [x] Images processed → `assets/img/*.webp`
 - [x] Build site: index.html, assets/css/styles.css, assets/js/{data,art,app}.js (135 products / 248 SKUs)
 - [x] `npm test` catalogue integrity check (tests/data.test.mjs); SKU uniqueness also asserted at import
-- [x] Playwright flow tests, desktop 1440 + mobile 390: 28/28 checks pass, no console errors, no horizontal overflow
+- [x] Playwright flow tests, desktop 1440 + mobile 390: 36/36 checks pass (local and live), no console errors, no horizontal overflow
       (search suggest, facet filter, mobile filter sheet, list-view add, variant/qty/tiers, complete-the-kit,
       cart + AU GST removal, checkout validation → order → confirmation, reorder, quick-order paste/SKU, drawer, menu, mega menu)
 - [x] GitHub repo `normanthom1/kauri-and-brass` + Pages via Actions workflow (.github/workflows/deploy.yml)
-- [ ] Verify live URL (see below)
+- [x] Live: https://normanthom1.github.io/kauri-and-brass/ (flow suite re-run against live: all pass)
 
 ## Notes for next session
 - Local dev: `python -m http.server 8931` (port 8765 is the user's Job Finder app, don't use it).

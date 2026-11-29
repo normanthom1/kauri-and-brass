@@ -206,7 +206,7 @@ main { display: block; min-height: 60vh; outline: none; }
 .cat-tile.cta .icon { color: var(--brass-400); width: 28px; height: 28px; }
 .cat-tile .txt { padding: .8rem 1rem 1rem; display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
 .cat-tile strong { font-family: var(--font-display); font-weight: 600; font-size: 1.08rem; line-height: 1.2; }
-.cat-tile span { font: .76rem var(--font-mono); color: var(--muted); white-space: nowrap; }
+.cat-tile .txt span { font: .76rem var(--font-mono); color: var(--muted); white-space: nowrap; }
 
 /* ---------- product card ---------- */
 .p-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 1.1rem; }
