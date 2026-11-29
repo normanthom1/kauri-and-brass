@@ -3,6 +3,17 @@
 Client-facing ecommerce prototype for a NZ woodturning tools/parts/consumables business.
 Resume from here after a context reset.
 
+## Client feedback round 1 (2026-11-30)
+Client approved layouts and flows ("pretty much what I had in mind"). Details (products, prices, copy) are theirs to supply. Corrections applied:
+- **Freight scales with weight, never free.** Removed the $100/$250 free-shipping thresholds, progress bar and bulky surcharge. Each row has `w` (grams; variants `[label, Δprice, weight×]`), cart = Σ weight + `PACKING_G` 150 g → weight band per zone/service (`SHIPPING`, `freight()` in data.js). Bulky items carry cubic weight. Shipping page rate card is generated from the same table.
+- **No change-of-mind returns.** Returns copy is now faulty/damaged/wrong only; the CGA line stays (required).
+- **Ships next working day.** The 2pm same-day countdown is replaced by `shipDay()` (weekends skipped, public holidays not). NZ consolidated to one tracked courier + rural + pickup.
+- **Linking bushings, spare tubes, drills, instructions** (the client called this the key thing good sites get right): explicit `spares` + `doc` fields beside `needs`; PDP "Spares, refills & instructions" box with quick add, and the reverse "Fits these kits" on every part, both from the same links.
+- **Stock + backorder**: per-SKU `assets/stock.csv` (sku, qty, backorder, eta), loaded on boot (`applyStock`). Cart caps at shelf qty unless backorderable; sold-out shows disabled; backorder lines flagged; stale carts trimmed (`fitCart`). All adds route through `addToCart`/`addMany`. Daily path: upload CSV via GitHub, or the deploy workflow pulls from Airtable (`scripts/airtable-stock.mjs`, token as secret). `npm test` blocks deploys with missing/unknown SKUs.
+- **Not done (needed approval):** an hourly `schedule` trigger on the deploy workflow was blocked by the permission classifier; Airtable sync currently runs on push or manual "Run workflow".
+- **Open questions for client:** dispatch-vs-delivery meaning of "next day"; courier rates/weights; split-shipment freight for backorders; whether pickup exists; which SKUs allow backorder.
+- **Validation:** `npm test` ok; `tests/flow.py` 94/94 at 1440 and 390 (now self-serving via Playwright routing, no server needed).
+
 ## Redesign v2 (2026-11-30): "workshop catalogue"
 Full visual and UX redesign of the front end. The catalogue data, pricing logic, cart, checkout and quick order are unchanged.
 - **Why:** v1 worked but looked templated. It had four stacked header bars, nine homepage sections of equal weight, a "Welcome back" block shown to first-time visitors, busy cards and photos buried low on the page. The mobile homepage was 10.7k px tall.
@@ -51,7 +62,7 @@ Full visual and UX redesign of the front end. The catalogue data, pricing logic,
 
 ## Notes for next session
 - Local dev: `python -m http.server 8931` (port 8765 is the user's Job Finder app, don't use it).
-- Browser flow checks now live in `tests/flow.py` (`BASE=http://localhost:8931/ python tests/flow.py`).
+- Browser flow checks live in `tests/flow.py`: `python tests/flow.py` serves the repo itself (no server); `BASE=<url>` tests a running/deployed copy.
 - Git Bash mangles `#/route` args → prefix commands with `MSYS_NO_PATHCONV=1`.
 
 ## Outstanding / next steps

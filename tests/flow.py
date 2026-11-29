@@ -1,16 +1,33 @@
 # Browser flow checks (Playwright for Python) at desktop 1440 and mobile 390.
-# Run: npm start, then npm run test:flow (or BASE=http://localhost:PORT/ python tests/flow.py)
-import os, re, sys
-from playwright.sync_api import sync_playwright, expect
+# Run: npm run test:flow. Files are served straight from the repo, no server needed.
+# To test a running or deployed copy instead: BASE=https://.../ python tests/flow.py
+import os, re, sys, json, pathlib, urllib.parse
+from playwright.sync_api import sync_playwright
 
-BASE = os.environ.get('BASE', 'http://localhost:8080/')  # serve the site first (npm start)
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BASE = os.environ.get('BASE', 'http://kb.test/')
+TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.csv': 'text/csv'}
+def serve(ctx):
+    if 'BASE' in os.environ: return
+    def handle(route):
+        f = ROOT / (urllib.parse.urlparse(route.request.url).path.lstrip('/') or 'index.html')
+        route.fulfill(path=str(f), content_type=TYPES.get(f.suffix, 'application/octet-stream')) if f.is_file() else route.fulfill(status=404, body='')
+    ctx.route(BASE + '**', handle)
+
 results = []
 def check(name, cond):
     results.append((name, bool(cond)))
     print(('PASS ' if cond else 'FAIL ') + name)
 
 ROUTES = ['/', '/shop', '/shop/pen-kits', '/shop/blanks/native', '/search?q=glue', '/p/slimline-twist-pen-kit', '/p/thin-ca-glue',
-          '/p/pen-turning-starter-set', '/cart', '/checkout', '/account', '/saved', '/quick-order', '/shipping', '/help', '/about', '/prototype', '/nope']
+          '/p/pen-turning-starter-set', '/p/7mm-replacement-brass-tubes', '/p/14-5mm-brad-point-drill-bit', '/cart', '/checkout', '/account', '/saved',
+          '/quick-order', '/shipping', '/help', '/about', '/prototype', '/nope']
+# Client: freight is always by weight (no free shipping), no change-of-mind returns, orders ship next working day.
+BANNED = re.compile(r'free (nz |tracked |australian )?(shipping|delivery|freight)|free over|30[- ]day|unused|same-day', re.I)
+
+def set_cart(pg, lines):
+    pg.evaluate(f"localStorage.setItem('kb_cart', {json.dumps(json.dumps(lines))})")
+    pg.goto(BASE + '#/cart'); pg.reload(); pg.wait_for_timeout(400)
 
 def cart_n(pg):
     return int(pg.locator('.header-actions [data-count="cart"]').get_attribute('data-n') or 0)
@@ -21,12 +38,42 @@ def go(pg, r):
 with sync_playwright() as p:
     b = p.chromium.launch()
     # ---------------- desktop ----------------
-    ctx = b.new_context(viewport={'width': 1440, 'height': 900}); pg = ctx.new_page()
-    errs = []; pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('console', lambda m: m.type == 'error' and errs.append(m.text))
+    ctx = b.new_context(viewport={'width': 1440, 'height': 900}); serve(ctx); pg = ctx.new_page()
+    errs = []; pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('console', lambda m: m.type in ('error', 'warning') and errs.append(m.text))
+    banned = []
     for r in ROUTES:
         go(pg, r)
         ok = pg.evaluate('document.documentElement.scrollWidth') <= 1440 and pg.locator('main h1, main h2').count() > 0
         check(f'D render {r}', ok)
+        if BANNED.search(pg.inner_text('body')): banned.append(r)
+    check('D no free-shipping / unused-returns / same-day copy', not banned)
+    if banned: print(banned)
+    go(pg, '/p/slimline-twist-pen-kit')
+    parts = pg.locator('.parts').inner_text()
+    check('D kit links spare tubes, refills + instructions', '7mm Replacement Brass Tubes' in parts and 'Cross-style' in parts and 'Assembly instructions' in parts)
+    go(pg, '/p/7mm-replacement-brass-tubes')
+    check('D part lists the kits it fits', 'Fits these kits' in pg.locator('.parts').inner_text() and 'Slimline Twist Pen Kit' in pg.locator('.parts .fits a').all_inner_texts())
+    go(pg, '/shop/blanks/acrylic')
+    check('D sold-out card has disabled button', pg.locator('.card.is-out button[disabled]').count() == 1)
+    go(pg, '/p/puriri-pen-blank?v=5%20pack')
+    check('D sold-out variant cannot be added', pg.locator('.buy [data-pdp-add]').count() == 0 and pg.locator('.buy button[disabled]').count() == 1)
+    go(pg, '/p/puriri-pen-blank?v=Single')
+    pg.fill('#pdp-qty', '9'); pg.press('#pdp-qty', 'Tab'); pg.wait_for_timeout(150)
+    check('D qty capped at stock (4)', pg.input_value('#pdp-qty') == '4')
+    n0 = cart_n(pg); pg.click('.buy [data-pdp-add]'); pg.wait_for_timeout(150); pg.click('.buy [data-pdp-add]'); pg.wait_for_timeout(150)
+    check('D cannot add beyond stock', cart_n(pg) == n0 + 4 and 'in your cart' in pg.locator('#toast').inner_text())
+    go(pg, '/p/14-5mm-brad-point-drill-bit')
+    check('D backorder item offers backorder', 'Backorder' in pg.locator('.buy [data-pdp-add]').inner_text())
+    pg.click('.buy [data-pdp-add]'); pg.wait_for_timeout(150)
+    go(pg, '/cart')
+    check('D cart flags backordered line', pg.locator('.line .stock.back').count() == 1)
+    set_cart(pg, [{'code': 'PK-SLM', 'v': '24k Gold', 'qty': 1, 'sub': 0}])
+    light = float(pg.locator('[data-freight]').get_attribute('data-freight'))
+    set_cart(pg, [{'code': 'PK-SLM', 'v': '24k Gold', 'qty': 1, 'sub': 0}, {'code': 'TL-PRS', 'v': 'Standard', 'qty': 1, 'sub': 0}])
+    heavy = float(pg.locator('[data-freight]').get_attribute('data-freight'))
+    check(f'D freight scales with weight ({light} -> {heavy})', 0 < light < heavy)
+    set_cart(pg, [{'code': 'BL-HYB', 'v': 'Standard', 'qty': 2, 'sub': 0}])
+    check('D stale cart: sold-out line removed on load', cart_n(pg) == 0 and 'cart was updated' in pg.locator('#toast').inner_text())
     go(pg, '/')
     pg.hover('#nav .has-mega > .top'); pg.wait_for_timeout(300)
     check('D mega menu opens on hover', pg.locator('.mega').first.is_visible())
@@ -108,8 +155,8 @@ with sync_playwright() as p:
     ctx.close()
 
     # ---------------- mobile ----------------
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True); pg = ctx.new_page()
-    errs = []; pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('console', lambda m: m.type == 'error' and errs.append(m.text))
+    ctx = b.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True); serve(ctx); pg = ctx.new_page()
+    errs = []; pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('console', lambda m: m.type in ('error', 'warning') and errs.append(m.text))
     for r in ROUTES:
         go(pg, r)
         check(f'M no overflow {r}', pg.evaluate('document.documentElement.scrollWidth') <= 390)

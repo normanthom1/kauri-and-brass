@@ -1,4 +1,4 @@
-import { CATEGORIES, PRODUCTS, BY_CODE, BY_SLUG, TIERS, SHIPPING, COUNTRIES, zoneOf, HEAVY_SURCHARGE, CURRENCIES, DEMO_ORDERS, PHOTOS, GRIT_COL } from './data.js';
+import { CATEGORIES, PRODUCTS, BY_CODE, BY_SLUG, TIERS, SHIPPING, PACKING_G, freight, COUNTRIES, zoneOf, CURRENCIES, DEMO_ORDERS, PHOTOS, GRIT_COL, applyStock, avail } from './data.js';
 import { art, PLATING_SWATCH } from './art.js';
 
 // ---------------------------------------------------------------- icons
@@ -61,7 +61,6 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmts = {};
 const money = (nzd, cur = S.cur) => (fmts[cur] ||= new Intl.NumberFormat('en-NZ', { style: 'currency', currency: cur })).format(nzd * CURRENCIES[cur]);
-const money0 = n => money(n).replace(/\.00$/, ''); // thresholds read better as "$100"
 const P = code => BY_CODE[code];
 const catOf = id => CATEGORIES.find(c => c.id === id);
 const variantOf = (p, label) => p.variants.find(v => v.label === label) || p.variants[0];
@@ -79,45 +78,93 @@ function artOf(p, vLabel) {
   else if (p.vk === 'grit') { spec.grit = v; spec.col = GRIT_COL[v]; }
   return art(spec, p.code);
 }
-const STOCK = { in: ['in', 'In stock'], low: ['low', 'Low stock'], back: ['back', 'On backorder'] };
-const stockHtml = p => `<p class="stock ${STOCK[p.stock][0]}">${STOCK[p.stock][1]}${p.stock === 'back' && p.eta ? `, due ${esc(p.eta)}` : ''}</p>`;
+// Stock is per SKU (variant). A product's status is its best variant's, so a card only says "Sold out" when every option is.
+const RANK = { in: 0, low: 1, back: 2, out: 3 };
+const pStatus = p => p.variants.map(avail).sort((a, b) => RANK[a] - RANK[b])[0];
+const canShip = p => RANK[pStatus(p)] < 2;
+const due = v => v.eta ? `, due ${esc(v.eta)}` : '';
+function stockHtml(p, v = p.variants.length === 1 && p.variants[0]) {
+  const s = v ? avail(v) : pStatus(p);
+  return `<p class="stock ${s}">${{ in: 'In stock', low: v ? `Only ${v.qty} left` : 'Low stock', back: `Backorder${v ? due(v) : ''}`, out: 'Sold out' }[s]}</p>`;
+}
+const maxQty = v => v.back ? 999 : Math.min(999, v.qty); // most of one SKU the cart may hold
+const kgTxt = kg => kg < 1 ? Math.round(kg * 1000) + ' g' : (Math.round(kg * 10) / 10) + ' kg';
 const swatchHtml = p => p.vn === 'Plating' ? `<div class="swatches" aria-label="${p.variants.length} platings">${p.variants.slice(0, 5).map(v => `<span class="sw" style="background:${PLATING_SWATCH[v.label] || '#ccc'}" title="${esc(v.label)}"></span>`).join('')}${p.variants.length > 5 ? `<small>+${p.variants.length - 5}</small>` : ''}</div>` : p.variants.length > 1 ? `<div class="swatches"><small>${p.variants.length} ${esc((p.vn || 'option').toLowerCase())}s</small></div>` : '';
 const metaLine = p => Object.values(p.f || {}).filter(v => v !== 'Set').slice(0, 3).join(' · ');
 
 // ---------------------------------------------------------------- pricing
 function priced(lines = S.cart) {
-  const q = {};
+  const q = {}, used = {};
   lines.forEach(l => q[l.code] = (q[l.code] || 0) + l.qty);
   return lines.map((l, i) => {
     const p = P(l.code); if (!p) return null;
     const v = variantOf(p, l.v), tier = tierFor(q[l.code]);
     let unit = v.price * (1 - (tier?.off || 0)) * (l.sub ? .95 : 1);
     unit = Math.round(unit * 100) / 100;
-    return { ...l, i, p, v, tier, unit, total: unit * l.qty, full: v.price * l.qty };
+    used[v.sku] = (used[v.sku] || 0) + l.qty;
+    const back = v.back ? Math.max(0, Math.min(l.qty, used[v.sku] - v.qty)) : 0; // units beyond what's on the shelf
+    return { ...l, i, p, v, tier, unit, back, total: unit * l.qty, full: v.price * l.qty };
   }).filter(Boolean);
 }
 function totals({ country = S.country, ship = S.ship } = {}) {
   const zone = zoneOf(country), Z = SHIPPING[zone], lines = priced();
   const sub = lines.reduce((a, l) => a + l.total, 0), full = lines.reduce((a, l) => a + l.full, 0);
   const opt = Z.options.find(o => o.id === ship) || Z.options[0];
-  const free = !!(opt.freeEligible && Z.free && sub >= Z.free);
-  const heavy = lines.some(l => l.p.hv) ? HEAVY_SURCHARGE[zone] : 0;
-  const shipCost = lines.length ? (free ? 0 : opt.price) + heavy : 0;
+  const kg = (lines.reduce((a, l) => a + l.v.g * l.qty, 0) + PACKING_G) / 1000;
+  const shipCost = lines.length ? freight(Z, opt, kg) : 0;
   const exGst = zone === 'NZ' ? 0 : sub * 3 / 23; // NZ GST is 15%: GST content of an inclusive price is 3/23
   const total = sub - exGst + shipCost;
-  return { lines, sub, savings: full - sub, opt, free, heavy, ship: shipCost, exGst, gst: zone === 'NZ' ? total * 3 / 23 : 0, total, zone, Z, count: lines.reduce((a, l) => a + l.qty, 0), toFree: Z.free ? Math.max(0, Z.free - sub) : null };
+  return { lines, sub, savings: full - sub, opt, kg, ship: shipCost, exGst, gst: zone === 'NZ' ? total * 3 / 23 : 0, total, zone, Z, count: lines.reduce((a, l) => a + l.qty, 0), back: lines.some(l => l.back) };
 }
+const inCartQty = (code, v, skip = -1) => S.cart.reduce((a, l, i) => a + (i !== skip && l.code === code && l.v === v ? l.qty : 0), 0);
 
 // ---------------------------------------------------------------- cart ops
+// Every add (PDP, cards, kits, reorder, quick order) goes through here, so stock limits apply everywhere. Returns qty added.
 function addToCart(code, v, qty = 1, sub = 0, quiet = false) {
-  const p = P(code); if (!p) return;
-  v = variantOf(p, v).label; qty = Math.max(1, Math.min(999, qty | 0));
+  const p = P(code); if (!p) return 0;
+  const vv = variantOf(p, v), want = Math.max(1, qty | 0), have = inCartQty(code, vv.label);
+  v = vv.label; qty = Math.min(want, maxQty(vv) - have);
+  if (qty < 1) {
+    if (!quiet) toast(`<div><strong>${have ? `All ${have} available are in your cart` : 'Sold out'}</strong><br><span style="color:#d8ccba">${esc(p.name)}${p.variants.length > 1 ? `, ${esc(v)}` : ''}</span></div>`);
+    return 0;
+  }
   const line = S.cart.find(l => l.code === code && l.v === v && (l.sub || 0) === sub);
-  line ? line.qty = Math.min(999, line.qty + qty) : S.cart.push({ code, v, qty, sub });
+  line ? line.qty += qty : S.cart.push({ code, v, qty, sub });
   save('cart'); refreshCart();
-  if (!quiet) toast(`<div class="t-art">${artOf(p, v)}</div><div><strong>Added to cart</strong><br><span class="muted" style="color:#d8ccba">${qty} × ${esc(p.name)}${p.variants.length > 1 ? `, ${esc(v)}` : ''}</span></div><div class="t-acts"><button class="btn btn-ghost-light" data-open="cart">View cart</button><a class="btn btn-accent" href="#/checkout">Checkout</a></div>`);
+  const back = vv.back ? Math.max(0, Math.min(qty, have + qty - vv.qty)) : 0;
+  const note = qty < want ? ` · only ${qty} more available` : back ? ` · ${back} on backorder${due(vv)}` : '';
+  if (!quiet) toast(`<div class="t-art">${artOf(p, v)}</div><div><strong>Added to cart</strong><br><span class="muted" style="color:#d8ccba">${qty} × ${esc(p.name)}${p.variants.length > 1 ? `, ${esc(v)}` : ''}${note}</span></div><div class="t-acts"><button class="btn btn-ghost-light" data-open="cart">View cart</button><a class="btn btn-accent" href="#/checkout">Checkout</a></div>`);
+  return qty;
 }
-function setQty(i, qty) { if (!S.cart[i]) return; qty = Math.min(999, qty | 0); qty < 1 ? S.cart.splice(i, 1) : S.cart[i].qty = qty; save('cart'); refreshCart(); }
+// Batch add (kits, reorder, usuals, quick order): one toast that names anything sold out or cut short.
+function addMany(items, head) {
+  let n = 0; const short = [];
+  for (const [code, v, q = 1, sub = 0] of items) {
+    const got = addToCart(code, v, q, sub, true);
+    if (got) n++;
+    if (got < q) short.push(P(code).name + (got ? ` (only ${got})` : ' (sold out)'));
+  }
+  toast(`<div><strong>${n ? head(n) : 'Nothing added'}</strong>${short.length ? `<br><span style="color:#d8ccba">Not available: ${esc(short.join(', '))}</span>` : ''}</div>${n ? '<div class="t-acts"><button class="btn btn-accent" data-open="cart">View cart</button></div>' : ''}`);
+  return n;
+}
+function setQty(i, qty) {
+  const l = S.cart[i]; if (!l) return;
+  const v = variantOf(P(l.code), l.v), max = maxQty(v) - inCartQty(l.code, l.v, i);
+  qty = qty | 0;
+  if (qty > max) { qty = max; toast(`<div><strong>Only ${Math.max(0, max)} available</strong><br><span style="color:#d8ccba">${esc(P(l.code).name)}</span></div>`); }
+  qty < 1 ? S.cart.splice(i, 1) : l.qty = qty; save('cart'); refreshCart();
+}
+// A saved cart may predate today's stock file: trim lines that can no longer be supplied.
+function fitCart() {
+  const used = {}, cut = [];
+  S.cart = S.cart.filter(l => {
+    const v = variantOf(P(l.code), l.v), q = Math.min(l.qty, maxQty(v) - (used[v.sku] || 0));
+    if (q < l.qty) cut.push(P(l.code).name);
+    used[v.sku] = (used[v.sku] || 0) + Math.max(0, q); l.qty = q;
+    return q > 0;
+  });
+  if (cut.length) { save('cart'); toast(`<div><strong>Your cart was updated</strong><br><span style="color:#d8ccba">Stock has changed for ${esc(cut.join(', '))}</span></div>`); }
+}
 function refreshCart() {
   const n = S.cart.reduce((a, l) => a + l.qty, 0);
   $$('[data-count="cart"]').forEach(el => { el.textContent = n || ''; el.dataset.n = n; });
@@ -238,7 +285,7 @@ addEventListener('hashchange', () => {
 // ---------------------------------------------------------------- shared fragments
 function card(p) {
   const saved = S.saved.includes(p.code), multi = p.variants.length > 1;
-  return `<article class="card">
+  return `<article class="card ${pStatus(p) === 'out' ? 'is-out' : ''}">
     <a class="card-media" href="#/p/${p.slug}" tabindex="-1" aria-hidden="true">${p.badge ? `<span class="badge" data-b="${esc(p.badge)}">${esc(p.badge)}</span>` : ''}${artOf(p)}</a>
     <button class="save-btn" data-save="${p.code}" aria-pressed="${saved}" aria-label="Save ${esc(p.name)}">${I('heart', 'icon-sm')}</button>
     <div class="card-body">
@@ -246,32 +293,36 @@ function card(p) {
       <h3 class="card-title"><a href="#/p/${p.slug}">${esc(p.name)}</a></h3>
       <p class="card-meta">${esc(metaLine(p))}</p>
       ${swatchHtml(p)}
-      ${p.stock !== 'in' ? stockHtml(p) : ''}
+      ${pStatus(p) !== 'in' ? stockHtml(p) : ''}
       <div class="card-foot">
         <span class="price">${multi && new Set(p.variants.map(v => v.price)).size > 1 ? '<small>from</small>' : ''}${money(minPrice(p))}</span>
-        ${multi ? `<a class="btn btn-outline btn-sm" href="#/p/${p.slug}" aria-label="Choose options for ${esc(p.name)}">Choose</a>` : `<button class="btn btn-accent btn-sm" data-add="${p.code}" aria-label="Add ${esc(p.name)} to cart" ${p.stock === 'back' ? 'title="Ships when back in stock"' : ''}>${I('plus', 'icon-sm')} Add</button>`}
+        ${addBtn(p)}
       </div>
     </div>
   </article>`;
 }
+const addBtn = p => p.variants.length > 1 ? `<a class="btn btn-outline btn-sm" href="#/p/${p.slug}" aria-label="Choose options for ${esc(p.name)}">Choose</a>`
+  : pStatus(p) === 'out' ? '<button class="btn btn-outline btn-sm" disabled>Sold out</button>'
+  : `<button class="btn btn-accent btn-sm" data-add="${p.code}" aria-label="Add ${esc(p.name)} to cart">${I('plus', 'icon-sm')} Add</button>`;
 function row(p) {
   return `<div class="row" data-row="${p.code}">
     <a class="thumb" href="#/p/${p.slug}" aria-hidden="true" tabindex="-1">${artOf(p)}</a>
     <div><h3><a href="#/p/${p.slug}">${esc(p.name)}</a></h3><div class="sku mono">${p.sku} · ${esc(metaLine(p))}</div>${stockHtml(p)}</div>
-    ${p.variants.length > 1 ? `<label class="sr-only" for="rv-${p.code}">${esc(p.vn || 'Option')}</label><select class="select" id="rv-${p.code}" data-row-var>${p.variants.map(v => `<option value="${esc(v.label)}">${esc(v.label)} · ${money(v.price)}</option>`).join('')}</select>` : `<span class="price">${money(p.price)}</span>`}
-    <div class="row-buy">${qtyHtml(1, 'sm', `rq-${p.code}`)}<button class="btn btn-accent btn-sm" data-row-add="${p.code}">${I('plus', 'icon-sm')} Add</button></div>
+    ${p.variants.length > 1 ? `<label class="sr-only" for="rv-${p.code}">${esc(p.vn || 'Option')}</label><select class="select" id="rv-${p.code}" data-row-var>${p.variants.map(v => `<option value="${esc(v.label)}" ${avail(v) === 'out' ? 'disabled' : ''}>${esc(v.label)} · ${money(v.price)}${{ out: ' · sold out', back: ' · backorder' }[avail(v)] || ''}</option>`).join('')}</select>` : `<span class="price">${money(p.price)}</span>`}
+    <div class="row-buy">${qtyHtml(1, 'sm', `rq-${p.code}`)}<button class="btn btn-accent btn-sm" data-row-add="${p.code}" ${pStatus(p) === 'out' ? 'disabled' : ''}>${I('plus', 'icon-sm')} Add</button></div>
   </div>`;
 }
 const qtyHtml = (n, size = '', id = '', attr = '') => `<div class="qty ${size ? 'qty-' + size : ''}"><button type="button" data-step="-1" aria-label="Decrease quantity">${I('minus', 'icon-sm')}</button><input type="number" inputmode="numeric" min="1" max="999" value="${n}" aria-label="Quantity" ${id ? `id="${id}"` : ''} ${attr}><button type="button" data-step="1" aria-label="Increase quantity">${I('plus', 'icon-sm')}</button></div>`;
 const crumbs = items => `<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="#/">Home</a></li>${items.map(([t, h]) => `<li>${h ? `<a href="${h}">${esc(t)}</a>` : `<span aria-current="page">${esc(t)}</span>`}</li>`).join('')}</ol></nav>`;
 const grid = list => `<div class="p-grid">${list.map(card).join('')}</div>`;
-function dispatchMsg() {
-  const nz = new Date(new Date().toLocaleString('en-US', { timeZone: 'Pacific/Auckland' }));
-  const d = nz.getDay(), h = nz.getHours() + nz.getMinutes() / 60;
-  if (d >= 1 && d <= 5 && h < 14) { const m = Math.round((14 - h) * 60); return `Order within <strong>${Math.floor(m / 60)}h ${m % 60}m</strong> for same-day dispatch from Tauranga`; }
-  const add = d === 5 ? 3 : d === 6 ? 2 : 1, n = new Date(nz); n.setDate(nz.getDate() + add);
-  return `Order now for dispatch <strong>${n.toLocaleDateString('en-NZ', { weekday: 'long' })}</strong> from Tauranga`;
+// Orders ship the next working day. ponytail: skips weekends only; add NZ public holidays / Christmas close-down if needed.
+function shipDay() {
+  const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Pacific/Auckland' }));
+  do d.setDate(d.getDate() + 1); while (d.getDay() % 6 === 0);
+  return d.toLocaleDateString('en-NZ', { weekday: 'long' });
 }
+const dispatchMsg = () => `Order today and it ships <strong>${shipDay()}</strong> from Tauranga`;
+const fromNZ = () => money(SHIPPING.NZ.bands[0][1]); // lightest NZ courier band
 
 // ---------------------------------------------------------------- views: home
 function allOrders() { return [...S.orders, ...DEMO_ORDERS]; }
@@ -301,7 +352,7 @@ function home() {
     <div class="hero-copy">
       <p class="kicker">Woodturning supplies · Aotearoa New Zealand</p>
       <h1>Everything between the blank and the <em>finished piece.</em></h1>
-      <p class="lede">Pen kits, tools, timber and finishes, matched to fit and priced in New Zealand dollars. Sent from our Tauranga workshop within one working day.</p>
+      <p class="lede">Pen kits, tools, timber and finishes, matched to fit and priced in New Zealand dollars. Sent from our Tauranga workshop the next working day.</p>
       <div class="hero-cta"><a class="btn btn-primary btn-lg" href="#/shop/pen-kits">Shop pen kits ${I('arrow', 'icon-sm')}</a><a class="btn btn-outline btn-lg" href="#/#start">New to turning? Start here</a></div>
       <p class="hero-note">${I('clock', 'icon-sm')}<span>${dispatchMsg()}.</span></p>
     </div>
@@ -312,10 +363,10 @@ function home() {
   </div></section>
 
   <section class="promise" aria-label="Our promise"><div class="wrap"><ul>
-    <li>${I('truck')}<span><strong>Free NZ shipping</strong>on orders over ${money0(100)}</span></li>
-    <li>${I('clock')}<span><strong>Same-day dispatch</strong>order by 2pm on working days</span></li>
+    <li>${I('clock')}<span><strong>Ships next working day</strong>tracked courier from Tauranga</span></li>
+    <li>${I('truck')}<span><strong>Freight by weight</strong>from ${fromNZ()}, shown in your cart</span></li>
     <li>${I('tag')}<span><strong>Bulk pricing from 5</strong>applied automatically</span></li>
-    <li>${I('refresh')}<span><strong>30-day returns</strong>on unused items</span></li>
+    <li>${I('layers')}<span><strong>Every kit matched</strong>bushings, drills, tubes and refills linked</span></li>
   </ul></div></section>
 
   <section class="section" id="range"><div class="wrap range-grid">
@@ -331,7 +382,7 @@ function home() {
       <h2>Your first five pens, <em>in one box.</em></h2>
       <p>${esc(starter.d)}</p>
       <ul class="checks">${starter.s.Includes.split(', ').map(x => `<li>${esc(cap(x))}</li>`).join('')}</ul>
-      <div class="start-buy"><span class="price-xl">${money(starter.price)}<small>Incl. GST · ships free in NZ</small></span><button class="btn btn-accent btn-lg" data-add="PK-START">${I('plus', 'icon-sm')} Add the starter set</button><a class="arrow-link" href="#/p/${starter.slug}">See what's inside ${I('arrow', 'icon-sm')}</a></div>
+      <div class="start-buy"><span class="price-xl">${money(starter.price)}<small>Incl. GST · ships next working day</small></span><button class="btn btn-accent btn-lg" data-add="PK-START">${I('plus', 'icon-sm')} Add the starter set</button><a class="arrow-link" href="#/p/${starter.slug}">See what's inside ${I('arrow', 'icon-sm')}</a></div>
       <p class="fine">${I('info', 'icon-sm')}<span>Fits any lathe with a No. 2 Morse taper (MT2) headstock. Smaller lathe? The mandrel also comes in MT1.</span></p>
     </div>
   </div></section>
@@ -347,7 +398,7 @@ function home() {
   </div></section>
 
   <section class="section matched"><div class="wrap matched-grid">
-    <div class="matched-copy"><p class="kicker">Every kit, matched</p><h2>No more guessing bushings and drill sizes.</h2><p>Each kit page lists its tube size and the exact bushings, drill bit and mandrel it needs. “Complete the kit” adds them in one tap and skips anything already in your cart.</p></div>
+    <div class="matched-copy"><p class="kicker">Every kit, matched</p><h2>No more guessing bushings and drill sizes.</h2><p>Each kit page lists its tube size and the exact bushings, drill bit and mandrel it needs. “Complete the kit” adds them in one tap and skips anything already in your cart. Spare tubes, refills and instructions are linked on the same page.</p></div>
     <div>
       <div class="equation">${setup.map((p, i) => `<a class="eq-item" href="#/p/${p.slug}"><span class="eq-art">${artOf(p)}</span><span class="eq-name">${esc(p.name)}</span><span class="eq-price">${money(p.price)}</span></a>${i < setup.length - 1 ? '<span class="eq-op" aria-hidden="true">+</span>' : ''}`).join('')}</div>
       <div class="eq-total"><span>Slimline pen setup</span><strong>${money(setup.reduce((a, p) => a + p.price, 0))}</strong><button class="btn btn-primary" data-add-set="${SETUP.join(',')}">${I('plus', 'icon-sm')} Add all four</button><a class="arrow-link" href="#/p/${setup[0].slug}">Choose a plating ${I('arrow', 'icon-sm')}</a></div>
@@ -380,9 +431,9 @@ function home() {
   <section class="section ship-band"><div class="wrap">
     <div class="section-head"><div><p class="kicker">Shipping</p><h2>Fast in Aotearoa, tracked worldwide</h2><p>${dispatchMsg()}.</p></div><a class="btn btn-ghost-light" href="#/shipping">Shipping details</a></div>
     <div class="ship-cols">
-      <div class="ship-col"><h3>New Zealand</h3><p class="big">${money(7.9)}</p><p>Tracked, 1–3 working days. <strong>Free over ${money0(100)}.</strong> Overnight courier ${money(12.9)}. Rural delivery available.</p></div>
-      <div class="ship-col"><h3>Australia</h3><p class="big">${money(18.9)}</p><p>Tracked, 5–9 working days. Free over ${money0(250)}. NZ GST removed at checkout.</p></div>
-      <div class="ship-col"><h3>Rest of world</h3><p class="big">${money(32.9)}</p><p>Tracked to the US, UK, Canada, Europe and Asia. Courier options available.</p></div>
+      <div class="ship-col"><h3>New Zealand</h3><p class="big"><small>from</small> ${fromNZ()}</p><p>Tracked courier, overnight to most addresses. Priced by weight: up to ${SHIPPING.NZ.bands.slice(0, 3).map(([kg, pr]) => `${kgTxt(kg)} ${money(pr)}`).join(', ')}.</p></div>
+      <div class="ship-col"><h3>Australia</h3><p class="big"><small>from</small> ${money(SHIPPING.AU.bands[0][1])}</p><p>Tracked, 5–9 working days, priced by weight. NZ GST removed at checkout.</p></div>
+      <div class="ship-col"><h3>Rest of world</h3><p class="big"><small>from</small> ${money(SHIPPING.INT.bands[0][1])}</p><p>Tracked to the US, UK, Canada, Europe and Asia, priced by weight. Courier options available.</p></div>
     </div>
   </div></section>
   ${recent.length ? `<section class="section"><div class="wrap"><div class="section-head"><h2>Recently viewed</h2></div>${grid(recent)}</div></section>` : ''}`;
@@ -397,7 +448,7 @@ function shop([catId, subId], q) {
   const sel = {};
   FACETS.forEach(k => { if (q.get(k)) sel[k] = q.get(k).split('|'); });
   const inStock = q.get('stock') === 'in';
-  const pass = (p, skip) => (!inStock || p.stock !== 'back') && Object.entries(sel).every(([k, vals]) => k === skip || fv(p, k).some(x => vals.includes(x)));
+  const pass = (p, skip) => (!inStock || canShip(p)) && Object.entries(sel).every(([k, vals]) => k === skip || fv(p, k).some(x => vals.includes(x)));
   let items = base.filter(p => pass(p));
   const sort = SORTS[q.get('sort')] ? q.get('sort') : 'featured';
   const by = { 'price-asc': (a, b) => minPrice(a) - minPrice(b), 'price-desc': (a, b) => minPrice(b) - minPrice(a), name: (a, b) => a.name.localeCompare(b.name), new: (a, b) => (b.badge === 'New') - (a.badge === 'New') || a.order - b.order, featured: (a, b) => (b.badge === 'Best seller') - (a.badge === 'Best seller') || a.order - b.order };
@@ -460,29 +511,42 @@ function product([slugv], q) {
   if (!p) return notFound();
   S.recent = [p.code, ...S.recent.filter(c => c !== p.code)].slice(0, 12); save('recent');
   if (pdp?.p !== p) pdp = { p, v: variantOf(p, q.get('v')).label, qty: 1, sub: 0, weeks: 8, view: 0 };
+  else if (q.get('v')) pdp.v = variantOf(p, q.get('v')).label; // a ?v= link to the product already open still picks that option
   const c = catOf(p.cat);
   title = p.name;
   const related = PRODUCTS.filter(x => x.sub === p.sub && x.cat === p.cat && x !== p).slice(0, 4);
-  const usedWith = PRODUCTS.filter(x => x.needs?.includes(p.code));
-  const fitsVal = p.f?.['Fits kit'], compat = p.cat === 'pen-kits' ? PRODUCTS.filter(x => x.cat === 'tubes-refills' && (x.f?.Refill === p.f?.Refill || (x.f?.['Tube size'] === p.f?.['Tube size'] && x.sub === 'tubes'))) : fitsVal ? PRODUCTS.filter(x => x.cat === 'pen-kits' && x.needs?.includes(p.code)) : [];
-  const specs = [['SKU', `<span class="mono" data-pdp-sku>${variantOf(p, pdp.v).sku}</span>`], ['Category', `${esc(c.name)} › ${esc(c.subs[p.sub])}`], ...Object.entries(p.f || {}).map(([k, v]) => [k, esc(v)]), ...Object.entries(p.s || {}).map(([k, v]) => [k, esc(v)]), ['Options', p.variants.length > 1 ? esc(p.variants.map(v => v.label).join(', ')) : 'Single option'], ['Shipping class', p.hv ? 'Bulky (overseas surcharge)' : 'Standard parcel']];
+  const v = variantOf(p, pdp.v);
+  const specs = [['SKU', `<span class="mono" data-pdp-sku>${v.sku}</span>`], ['Category', `${esc(c.name)} › ${esc(c.subs[p.sub])}`], ...Object.entries(p.f || {}).map(([k, x]) => [k, esc(x)]), ...Object.entries(p.s || {}).map(([k, x]) => [k, esc(x)]), ['Options', p.variants.length > 1 ? esc(p.variants.map(x => x.label).join(', ')) : 'Single option'], ['Shipping weight', `<span data-pdp-wt>${kgTxt(v.g / 1000)}</span>`]];
   const isKit = ['pen', 'penPair'].includes(p.a.t) && p.cat === 'pen-kits';
-  const works = [...compat, ...usedWith].filter((x, i, a) => a.indexOf(x) === i).slice(0, 8);
   return `<div class="wrap">
     ${crumbs([[c.name, '#/shop/' + c.id], [c.subs[p.sub], `#/shop/${c.id}/${p.sub}`], [p.name]])}
     <div class="pdp" id="pdp-top">${pdpTop()}</div>
     <section class="pdp-more" aria-label="Product details">
       <div class="pm-desc"><p class="kicker">About this ${isKit ? 'kit' : 'product'}</p><p class="pm-lede">${esc(p.d)}</p><p>${CAT_COPY[p.cat]}</p>${isKit ? `<p><strong>In the box:</strong> plated fittings, brass tubes, mechanism and refill. You'll also need a blank, the matching bushings and the drill bit listed under “Complete the kit”.</p>` : ''}</div>
-      <div><h2 class="kicker">Specifications</h2><table class="specs"><tbody>${specs.map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${v}</td></tr>`).join('')}</tbody></table></div>
+      <div><h2 class="kicker">Specifications</h2><table class="specs"><tbody>${specs.map(([k, x]) => `<tr><th scope="row">${esc(k)}</th><td>${x}</td></tr>`).join('')}</tbody></table></div>
+      ${partsHtml(p, isKit)}
       <div class="pm-cols">
-        ${works.length ? `<div><h3>${p.cat === 'pen-kits' ? 'Compatible tubes &amp; refills' : 'Works with'}</h3><ul class="link-list">${works.map(x => `<li><a href="#/p/${x.slug}">${esc(x.name)}</a><span class="mono muted">${money(minPrice(x))}</span></li>`).join('')}</ul></div>` : ''}
-        <div><h3>Shipping &amp; returns</h3><p>${dispatchMsg()}. NZ Standard tracked ${money(7.9)}, free over ${money0(100)}. Australia from ${money(18.9)}, worldwide from ${money(32.9)}.${p.hv ? ' This is a bulky item, so an overseas surcharge applies.' : ''}</p><p>Unused items can be returned within 30 days. Faulty plating or mechanisms are replaced free. <a href="#/shipping">Shipping details</a></p></div>
-        <div><h3>Instructions</h3><p>Step-by-step assembly guides and blank dimensions will be available as printable PDFs at launch. <span class="muted">(Placeholder in this prototype.)</span></p><p>Stuck on a kit? <a href="#/help">Ask a turner</a>. Send a photo and we'll help.</p></div>
+        <div><h3>Shipping</h3><p>${dispatchMsg()}. Freight is charged by weight and shown in your cart before you check out: NZ courier from ${fromNZ()}, Australia from ${money(SHIPPING.AU.bands[0][1])}, worldwide from ${money(SHIPPING.INT.bands[0][1])}. <a href="#/shipping">Rates by weight</a></p></div>
+        <div><h3>Faulty or wrong item</h3><p>If something arrives faulty, damaged or isn't what you ordered, we'll replace or refund it, including the return freight. We don't take change-of-mind returns, so check the fit first. <a href="#/help#returns">Details</a></p></div>
+        <div><h3>Need a hand?</h3><p>Not sure it fits your lathe or kit? <a href="#/help">Ask a turner</a>. Send a photo and we'll help.</p></div>
       </div>
     </section>
     ${related.length ? `<section class="section-tight"><div class="section-head"><h2>More ${esc(c.subs[p.sub].toLowerCase())}</h2><a class="arrow-link" href="#/shop/${c.id}/${p.sub}">View all ${I('arrow', 'icon-sm')}</a></div>${grid(related)}</section>` : ''}
     ${S.recent.length > 1 ? `<section class="section-tight" style="padding-bottom:var(--sec)"><div class="section-head"><h2>Recently viewed</h2></div>${grid(S.recent.slice(1, 5).map(P).filter(Boolean))}</section>` : ''}
   </div>`;
+}
+// Linked parts below the fold: spares + instructions on kits/tools, and the reverse "fits these kits" on parts.
+// Both come from the needs/spares link fields, so one link in the data shows on both products.
+function partsHtml(p, isKit) {
+  const spares = (p.spares || []).map(P), hasDoc = !!p.doc || /kits$/.test(p.cat);
+  const fits = PRODUCTS.filter(x => x.needs?.includes(p.code) || x.spares?.includes(p.code));
+  const kitsOnly = fits.every(x => /kits$/.test(x.cat));
+  const sparesBox = spares.length || hasDoc ? `<div class="kit kit-rows"><div class="kit-head"><h2>${isKit ? 'Spares, refills &amp; instructions' : spares.length ? (hasDoc ? 'Spares &amp; instructions' : 'Spares') : 'Instructions'}</h2><p>${isKit ? 'Matched to this kit’s tube and refill, for blowouts, repairs and after-sales service.' : spares.length ? 'Replacement parts that fit this product.' : 'How to make it, start to finish.'}</p></div>
+    <ul>${spares.map(x => `<li><a class="thumb" href="#/p/${x.slug}" tabindex="-1" aria-hidden="true">${artOf(x)}</a><div class="k-name"><a href="#/p/${x.slug}">${esc(x.name)}</a><small class="mono">${x.sku}</small>${pStatus(x) !== 'in' ? stockHtml(x) : ''}</div><span class="k-price">${x.variants.length > 1 && new Set(x.variants.map(y => y.price)).size > 1 ? '<small>from</small> ' : ''}${money(minPrice(x))}</span>${addBtn(x)}</li>`).join('')}
+      ${hasDoc ? `<li><span class="thumb k-doc">${I('file')}</span><div class="k-name">${p.doc ? `<a href="${esc(p.doc)}" target="_blank" rel="noopener">Assembly instructions</a>` : 'Assembly instructions'}<small>${p.doc ? 'PDF, opens in a new tab' : 'PDF placeholder: linked from the product record at launch'}</small></div><span class="k-price"></span>${p.doc ? `<a class="btn btn-outline btn-sm" href="${esc(p.doc)}" target="_blank" rel="noopener">Open</a>` : '<span class="pill">Soon</span>'}</li>` : ''}</ul></div>` : '';
+  const fitsBox = fits.length ? `<div class="kit"><div class="kit-head"><h2>${kitsOnly ? `Fits ${fits.length === 1 ? 'this kit' : 'these kits'}` : 'Used with'}</h2><p>Everything in our range that uses this.</p></div>
+    <ul class="link-list fits">${fits.map(x => `<li><a href="#/p/${x.slug}">${esc(x.name)}</a><span class="mono muted">${money(minPrice(x))}</span></li>`).join('')}</ul></div>` : '';
+  return sparesBox || fitsBox ? `<div class="parts">${sparesBox}${fitsBox}</div>` : '';
 }
 const CAT_COPY = {
   'pen-kits': 'All our pen kits use standard refills you can buy anywhere, and every plating is checked before it ships. Mix platings freely: the 5+ and 10+ tier prices count every variant of the same kit.',
@@ -496,8 +560,12 @@ const CAT_COPY = {
   presentation: 'Presentation sells pens. A boxed pen typically fetches more at market than the same pen loose.',
 };
 function pdpTop() {
-  const { p, qty, sub, weeks, view } = pdp, v = variantOf(p, pdp.v);
+  const p = pdp.p, v = variantOf(p, pdp.v), s = avail(v);
+  if (!v.back) pdp.qty = Math.max(1, Math.min(pdp.qty, v.qty)); // can't ask for more than the shelf holds
+  const { qty, sub, weeks, view } = pdp;
+  const have = inCartQty(p.code, v.label), backN = v.back ? Math.max(0, Math.min(qty, have + qty - v.qty)) : 0;
   const tier = tierFor(qty), unit = v.price * (1 - (tier?.off || 0)) * (sub ? .95 : 1);
+  const buyBtn = (cls, txt) => s === 'out' ? `<button class="btn btn-outline ${cls}" disabled>Sold out</button>` : `<button class="btn btn-accent ${cls}" data-pdp-add ${cls ? '' : 'tabindex="-1"'}>${I('bag', 'icon-sm')} ${txt} · ${money(unit * qty)}</button>`;
   const isKit = ['pen', 'penPair'].includes(p.a.t) && p.cat === 'pen-kits';
   const c = catOf(p.cat), photo = PHOTOS[c.img];
   const views = [artOf(p, v.label), isKit ? art({ t: 'penKit', k: p.a.k, m: v.label }, p.code) : null, `<img src="assets/img/${c.img}.webp" alt="Finished work for inspiration: ${esc(photo[0])}">`].filter(Boolean);
@@ -512,24 +580,25 @@ function pdpTop() {
   <div class="pdp-info">
     <p class="kicker"><span><a href="#/shop/${c.id}/${p.sub}">${esc(c.subs[p.sub])}</a>${p.badge ? ` · ${esc(p.badge)}` : ''}</span></p>
     <h1>${esc(p.name)}</h1>
-    <div class="pdp-sku"><span class="mono">SKU ${v.sku}</span>${stockHtml(p)}<button class="link-btn" data-save="${p.code}" aria-pressed="${S.saved.includes(p.code)}">${S.saved.includes(p.code) ? 'Saved to your list' : 'Save for later'}</button></div>
+    <div class="pdp-sku"><span class="mono">SKU ${v.sku}</span>${stockHtml(p, v)}<button class="link-btn" data-save="${p.code}" aria-pressed="${S.saved.includes(p.code)}">${S.saved.includes(p.code) ? 'Saved to your list' : 'Save for later'}</button></div>
     <div class="pdp-price"><span class="price">${money(unit)}</span>${unit < v.price ? `<span class="was">${money(v.price)}</span><span class="pill pill-green">${tier ? tier.off * 100 + '% bulk' : ''}${tier && sub ? ' + ' : ''}${sub ? '5% restock' : ''}</span>` : ''}</div>
     <p class="gst">${S.cur === 'NZD' ? 'Incl. GST.' : `Approx. ${S.cur}; charged as ${money(unit, 'NZD')} NZD.`} GST is removed at checkout for overseas delivery.</p>
-    ${p.variants.length > 1 ? `<p class="opt-label" id="vlab">${esc(p.vn || 'Option')}: <span>${esc(v.label)}</span></p><div class="variants" role="radiogroup" aria-labelledby="vlab">${p.variants.map(x => `<button class="var" role="radio" aria-checked="${x.label === v.label}" data-var="${esc(x.label)}">${p.vn === 'Plating' ? `<span class="sw" style="background:${PLATING_SWATCH[x.label]}"></span>` : ''}${esc(x.label)}${x.price !== p.price ? ` <span class="muted" style="font-weight:400">${x.price > p.price ? '+' : ''}${money(x.price - p.price)}</span>` : ''}</button>`).join('')}</div>` : ''}
+    ${p.variants.length > 1 ? `<p class="opt-label" id="vlab">${esc(p.vn || 'Option')}: <span>${esc(v.label)}</span></p><div class="variants" role="radiogroup" aria-labelledby="vlab">${p.variants.map(x => `<button class="var" role="radio" aria-checked="${x.label === v.label}" data-var="${esc(x.label)}" data-s="${avail(x)}">${p.vn === 'Plating' ? `<span class="sw" style="background:${PLATING_SWATCH[x.label]}"></span>` : ''}${esc(x.label)}${x.price !== p.price ? ` <span class="muted" style="font-weight:400">${x.price > p.price ? '+' : ''}${money(x.price - p.price)}</span>` : ''}${{ out: ' <small>sold out</small>', back: ' <small>backorder</small>' }[avail(x)] || ''}</button>`).join('')}</div>` : ''}
     <p class="tiers-label" id="tiers-lab">Buy more, pay less <span>Mix ${p.vn ? esc(p.vn.toLowerCase()) + 's' : 'options'} freely</span></p>
     <div class="tiers" role="group" aria-labelledby="tiers-lab">${[['1–4', 0, 1], ...TIERS.slice().reverse().map(t => [t.label, t.off, t.min])].map(([l, off, min]) => `<div class="${(tier?.min || 1) === min ? 'on' : ''}"><b>${money(v.price * (1 - off))}</b><small>${l} each</small></div>`).join('')}</div>
     ${p.rc ? `<div class="purchase-type" role="radiogroup" aria-label="Purchase type">
       <label class="radio-card"><input type="radio" name="ptype" value="0" ${!sub ? 'checked' : ''} data-ptype><span class="rc-main"><strong>One-time purchase</strong></span><span class="rc-price">${money(v.price * (1 - (tier?.off || 0)))}</span></label>
       <label class="radio-card"><input type="radio" name="ptype" value="1" ${sub ? 'checked' : ''} data-ptype><span class="rc-main"><strong>Restock every ${weeks} weeks, save 5%</strong><small>We send a reminder and hold the price. Skip or cancel any time.</small>${sub ? `<br><select class="select" data-weeks aria-label="Restock interval">${[4, 6, 8, 12, 16].map(w => `<option value="${w}" ${w === weeks ? 'selected' : ''}>Every ${w} weeks</option>`).join('')}</select>` : ''}</span><span class="rc-price">${money(v.price * (1 - (tier?.off || 0)) * .95)}</span></label>
     </div>` : ''}
-    <div class="buy">${qtyHtml(qty, '', 'pdp-qty', 'data-pdp-qty')}<button class="btn btn-accent btn-lg" data-pdp-add>${I('bag', 'icon-sm')} Add to cart · ${money(unit * qty)}</button></div>
-    <div class="dispatch"><div>${I('clock')}<span>${p.stock === 'back' ? `On backorder${p.eta ? `, due ${esc(p.eta)}` : ''}. Order now and it ships as soon as it lands.` : dispatchMsg() + '.'}</span></div><div>${I('truck')}<span>NZ tracked delivery in 1–3 working days. <strong>Free over ${money0(100)}</strong>.</span></div></div>
+    <div class="buy">${s === 'out' ? '' : qtyHtml(qty, '', 'pdp-qty', 'data-pdp-qty')}${buyBtn('btn-lg', s === 'back' ? 'Backorder' : 'Add to cart')}</div>
+    ${backN && s !== 'back' ? `<p class="stock back buy-note">${backN < qty ? `${qty - backN} ship now, ${backN} on backorder` : 'These will be on backorder'}${due(v)}</p>` : ''}
+    <div class="dispatch" data-s="${s}"><div>${I('clock')}<span>${s === 'out' ? `${p.variants.length > 1 ? `This ${esc((p.vn || 'option').toLowerCase())} is` : 'This is'} sold out. <a href="#/help">Ask us</a> when it's due back${p.variants.length > 1 ? ', or choose another' : ''}.` : s === 'back' ? `On backorder${due(v)}. Order now and it ships as soon as it arrives.` : dispatchMsg() + '.'}</span></div><div>${I('truck')}<span>Freight by weight, from ${fromNZ()} in NZ. This adds about ${kgTxt(v.g / 1000)}.</span></div></div>
     ${needs.length ? `<div class="kit"><div class="kit-head"><h2>${isKit ? 'Complete the kit' : 'Goes well with'}</h2><p>${isKit ? 'Matched to this kit’s tube size. Untick anything you already have.' : 'What turners usually order with this.'}</p></div>
-      <ul>${needs.map(n => `<li><input type="checkbox" data-need="${n.code}" ${inCart(n.code) ? '' : 'checked'} aria-label="Include ${esc(n.name)}"><a class="thumb" href="#/p/${n.slug}" tabindex="-1" aria-hidden="true">${artOf(n)}</a><span class="k-name"><a href="#/p/${n.slug}">${esc(n.name)}</a><small>${inCart(n.code) ? 'Already in your cart' : esc(metaLine(n))}</small></span><span class="k-price">${money(n.price)}</span></li>`).join('')}</ul>
-      <div class="kit-foot"><span class="muted" style="font-size:.85rem">This item + selected extras</span><button class="btn btn-primary" data-kit-add>${I('plus', 'icon-sm')} Add all to cart</button></div></div>` : ''}
-    <div class="trust-row"><span>${I('shield')} Secure checkout via Stripe</span><span>${I('refresh')} 30-day returns</span><span>${I('tag')} Prices in NZD incl. GST</span></div>
+      <ul>${needs.map(n => { const nv = n.variants[0], ns = avail(nv), off = ns === 'out', had = inCart(n.code); return `<li><input type="checkbox" data-need="${n.code}" ${had || off ? '' : 'checked'} ${off ? 'disabled' : ''} aria-label="Include ${esc(n.name)}"><a class="thumb" href="#/p/${n.slug}" tabindex="-1" aria-hidden="true">${artOf(n)}</a><span class="k-name"><a href="#/p/${n.slug}">${esc(n.name)}</a><small>${off ? 'Sold out' : had ? 'Already in your cart' : ns === 'back' ? 'Backorder' + due(nv) : esc(metaLine(n))}</small></span><span class="k-price">${money(n.price)}</span></li>`; }).join('')}</ul>
+      <div class="kit-foot"><span class="muted" style="font-size:.85rem">This item + selected extras</span><button class="btn btn-primary" data-kit-add ${s === 'out' ? 'disabled' : ''}>${I('plus', 'icon-sm')} Add all to cart</button></div></div>` : ''}
+    <div class="trust-row"><span>${I('shield')} Secure checkout via Stripe</span><span>${I('clock')} Ships next working day</span><span>${I('tag')} Prices in NZD incl. GST</span></div>
   </div>
-  <div class="buybar" id="buybar" aria-hidden="true"><div class="wrap"><span class="bb-art">${artOf(p, v.label)}</span><span class="bb-name"><span>${esc(p.name)}</span><small>${p.variants.length > 1 ? esc(v.label) + ' · ' : ''}${money(unit)} each</small></span><button class="btn btn-accent" data-pdp-add tabindex="-1">${I('bag', 'icon-sm')} Add${qty > 1 ? ` ${qty}` : ''} · ${money(unit * qty)}</button></div></div>`;
+  <div class="buybar" id="buybar" aria-hidden="true"><div class="wrap"><span class="bb-art">${artOf(p, v.label)}</span><span class="bb-name"><span>${esc(p.name)}</span><small>${p.variants.length > 1 ? esc(v.label) + ' · ' : ''}${money(unit)} each</small></span>${buyBtn('', s === 'back' ? 'Backorder' : `Add${qty > 1 ? ` ${qty}` : ''}`)}</div></div>`;
 }
 // Sticky buy bar: shown once the main add-to-cart row has scrolled up out of view.
 function watchBuy() { const b = $('.pdp .buy'), bar = $('#buybar'); if (b && bar) bar.classList.toggle('show', b.getBoundingClientRect().bottom < 0); }
@@ -539,7 +608,9 @@ function updatePdp(focusSel) {
   el.innerHTML = pdpTop();
   watchBuy();
   if (focusSel) $(focusSel, el)?.focus();
-  const sku = $('[data-pdp-sku]'); if (sku) sku.textContent = variantOf(pdp.p, pdp.v).sku;
+  const v = variantOf(pdp.p, pdp.v), sku = $('[data-pdp-sku]'), wt = $('[data-pdp-wt]');
+  if (sku) sku.textContent = v.sku;
+  if (wt) wt.textContent = kgTxt(v.g / 1000);
   history.replaceState(null, '', href('/p/' + pdp.p.slug, pdp.v !== pdp.p.variants[0].label ? { v: pdp.v } : {}));
 }
 
@@ -550,16 +621,18 @@ function lineHtml(l, compact) {
     <div><h3><a href="#/p/${l.p.slug}">${esc(l.p.name)}</a></h3>
       <div class="meta">${l.p.variants.length > 1 ? esc(l.v.label) + ' · ' : ''}<span class="mono">${l.v.sku}</span>${l.sub ? ` · <span style="color:var(--kawakawa)">${I('refresh', 'icon-sm')} every ${l.sub} wks</span>` : ''}</div>
       <div class="meta">${money(l.unit)} each${l.tier ? ` · <strong style="color:var(--kawakawa)">${l.tier.off * 100}% bulk price</strong>` : TIERS.at(-1).min - l.qty <= 2 ? ` · add ${TIERS.at(-1).min - l.qty} more to save ${TIERS.at(-1).off * 100}%` : ''}</div>
+      ${l.back ? `<p class="stock back">${l.back === l.qty ? 'On backorder' : `${l.back} of ${l.qty} on backorder`}${due(l.v)}</p>` : ''}
       <div class="ctrl">${qtyHtml(l.qty, 'sm', '', `data-line-qty="${l.i}"`)}<button class="link-btn" data-remove="${l.i}">Remove</button>${compact ? '' : `<button class="link-btn" data-later="${l.i}">Save for later</button>`}</div>
     </div>
     <div class="amt">${l.full > l.total ? `<s>${money(l.full)}</s>` : ''}${money(l.total)}</div>
   </div>`;
 }
-const freeShipHtml = t => t.zone === 'INT' ? '' : `<div class="freeship">${t.toFree > 0 ? `You're <strong>${money(t.toFree)}</strong> away from free ${t.Z.label === 'New Zealand' ? 'NZ' : 'Australian'} shipping.` : `${I('check', 'icon-sm')} <strong>Free ${t.zone === 'NZ' ? 'NZ' : 'Australian'} tracked shipping unlocked.</strong>`}<div class="bar"><i style="width:${Math.min(100, t.sub / t.Z.free * 100)}%"></i></div></div>`;
+const freightTxt = (t, o = t.opt) => o.pickup ? 'No charge' : money(freight(t.Z, o, t.kg));
+const shipHint = t => `<div class="ship-hint">${I('truck', 'icon-sm')} <span>Packed weight about <strong>${kgTxt(t.kg)}</strong>. ${esc(t.opt.name)} to ${esc(t.Z.label)}: <strong>${freightTxt(t)}</strong>.${t.back ? ' Backordered items ship as soon as they arrive.' : ''}</span></div>`;
 function renderDrawer() {
   const t = totals(), d = $('#cart-drawer');
   d.innerHTML = `<div class="sheet-head"><h2>Your cart${t.count ? ` (${t.count})` : ''}</h2><button class="icon-btn" data-close aria-label="Close cart">${I('x')}</button></div>
-  <div class="sheet-body">${t.lines.length ? freeShipHtml(t) + t.lines.map(l => lineHtml(l, true)).join('') : `<div class="empty" style="margin-top:1rem"><h2>Your cart is empty</h2><p class="muted">Start with a best seller, or reorder your usuals.</p><div class="chips"><a class="chip" href="#/shop/pen-kits">Pen kits</a><a class="chip" href="#/account">Reorder</a><a class="chip" href="#/quick-order">Quick order</a></div></div>`}</div>
+  <div class="sheet-body">${t.lines.length ? shipHint(t) + t.lines.map(l => lineHtml(l, true)).join('') : `<div class="empty" style="margin-top:1rem"><h2>Your cart is empty</h2><p class="muted">Start with a best seller, or reorder your usuals.</p><div class="chips"><a class="chip" href="#/shop/pen-kits">Pen kits</a><a class="chip" href="#/account">Reorder</a><a class="chip" href="#/quick-order">Quick order</a></div></div>`}</div>
   ${t.lines.length ? `<div class="drawer-foot"><div class="tot"><span>Subtotal</span><span>${money(t.sub)}</span></div>${t.savings > 0.005 ? `<div style="color:var(--kawakawa);font-size:.85rem;font-weight:600">You're saving ${money(t.savings)} with bulk pricing</div>` : ''}<a class="btn btn-accent btn-lg btn-block" href="#/checkout">${I('lock', 'icon-sm')} Checkout</a><a class="btn btn-outline btn-block" href="#/cart">View cart & shipping estimate</a></div>` : ''}`;
 }
 function summaryHtml(t, { cta = true, editable = true } = {}) {
@@ -568,10 +641,9 @@ function summaryHtml(t, { cta = true, editable = true } = {}) {
     <dl><dt>Subtotal (${plural(t.count, 'item')})</dt><dd>${money(t.sub)}</dd>
     ${t.savings > .005 ? `<dt class="save-row">Bulk & restock savings</dt><dd class="save-row">−${money(t.savings)}</dd>` : ''}
     ${t.exGst > 0 ? `<dt>NZ GST removed (export)</dt><dd>−${money(t.exGst)}</dd>` : ''}
-    <dt>Shipping <span class="fine">· ${esc(t.opt.name)}</span></dt><dd>${t.free && !t.heavy ? '<strong style="color:var(--kawakawa)">Free</strong>' : money(t.ship)}</dd>
-    ${t.heavy ? `<dt class="fine">incl. bulky-item surcharge</dt><dd class="fine">${money(t.heavy)}</dd>` : ''}
+    <dt>Shipping <span class="fine">· ${esc(t.opt.name)}, ${kgTxt(t.kg)}</span></dt><dd data-freight="${t.ship}">${freightTxt(t)}</dd>
     <dt class="total">Total</dt><dd class="total">${money(t.total)}</dd></dl>
-    <p class="fine">${t.zone === 'NZ' ? `Includes GST of ${money(t.gst)}.` : 'Import duties and taxes may be charged by your country on delivery.'}${S.cur !== 'NZD' ? ` Charged in NZD (${money(t.total, 'NZD')}).` : ''}</p>
+    <p class="fine">${t.zone === 'NZ' ? `Includes GST of ${money(t.gst)}.` : 'Import duties and taxes may be charged by your country on delivery.'}${S.cur !== 'NZD' ? ` Charged in NZD (${money(t.total, 'NZD')}).` : ''} Freight is charged by packed weight.${t.back ? ' Backordered items ship as soon as they arrive, and we’ll email you when they’re on the way.' : ''}</p>
     ${cta ? `<a class="btn btn-accent btn-lg btn-block" href="#/checkout" ${t.lines.length ? '' : 'aria-disabled="true"'}>${I('lock', 'icon-sm')} Secure checkout</a>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin-top:.6rem"><button class="wallet-btn" data-fake-pay>Apple Pay</button><button class="wallet-btn" style="background:#fff;color:#000;border:1.5px solid #000" data-fake-pay>G Pay</button></div>
     <div class="paymarks" style="margin-top:1rem;justify-content:center"><span class="paymark">VISA</span><span class="paymark">Mastercard</span><span class="paymark">AMEX</span><span class="paymark">Afterpay</span><span class="paymark">Bank transfer</span></div>` : ''}
@@ -584,7 +656,7 @@ function cartPage() {
   const later = S.saved.map(P).filter(Boolean).slice(0, 4);
   return `<div class="wrap">${crumbs([['Cart']])}
     <div class="page-head"><h1>Your cart</h1>${t.lines.length ? `<p>${plural(t.count, 'item')} · ${dispatchMsg()}.</p>` : ''}</div>
-    ${t.lines.length ? `<div class="cart-layout"><div>${freeShipHtml(t)}${t.lines.map(l => lineHtml(l)).join('')}
+    ${t.lines.length ? `<div class="cart-layout"><div>${shipHint(t)}${t.lines.map(l => lineHtml(l)).join('')}
       <div style="display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:1rem"><a class="btn btn-ghost" href="#/shop">${I('left', 'icon-sm')} Continue shopping</a><a class="btn btn-ghost" href="#/quick-order">${I('clipboard', 'icon-sm')} Add by SKU</a></div>
       ${suggestions.length ? `<section class="section-tight"><div class="section-head"><div><h2 style="font-size:1.4rem">Don't run out</h2><p>Consumables turners add most often.</p></div></div>${grid(suggestions)}</section>` : ''}
     </div>${summaryHtml(t)}</div>`
@@ -619,8 +691,8 @@ function checkout() {
       </div></fieldset>
       <div class="co-actions"><a class="btn btn-ghost" href="#/cart">${I('left', 'icon-sm')} Back to cart</a><button class="btn btn-primary btn-lg">Continue to delivery ${I('arrow', 'icon-sm')}</button></div></form>`;
   else if (step === 2) body = `<div class="review"><div class="r"><span>Contact</span><span>${esc(CO.d.email)}</span><button class="link-btn" data-co-goto="1">Change</button></div><div class="r"><span>Ship to</span><span>${esc([CO.d.addr, CO.d.suburb, CO.d.city, CO.d.post].filter(Boolean).join(', '))}, ${esc(COUNTRIES.find(c => c[0] === S.country)[1])}</span><button class="link-btn" data-co-goto="1">Change</button></div></div>
-    <fieldset class="fieldset"><legend>Delivery method</legend><div class="purchase-type">${t.Z.options.map(o => { const free = o.freeEligible && t.Z.free && t.sub >= t.Z.free; return `<label class="radio-card"><input type="radio" name="ship" value="${o.id}" data-ship ${o.id === t.opt.id ? 'checked' : ''}><span class="rc-main"><strong>${esc(o.name)}</strong><small>${esc(o.eta)}${o.freeEligible && t.Z.free && !free ? ` · free over ${money0(t.Z.free)}` : ''}</small></span><span class="rc-price">${free ? 'Free' : o.price ? money(o.price) : 'Free'}</span></label>`; }).join('')}</div>
-    ${t.heavy ? `<p class="note" style="margin-top:.8rem">${I('info')}<span>Your cart has a bulky item, so a ${money(t.heavy)} overseas surcharge is included.</span></p>` : ''}
+    <fieldset class="fieldset"><legend>Delivery method</legend><div class="purchase-type">${t.Z.options.map(o => `<label class="radio-card"><input type="radio" name="ship" value="${o.id}" data-ship ${o.id === t.opt.id ? 'checked' : ''}><span class="rc-main"><strong>${esc(o.name)}</strong><small>${o.pickup ? '' : `Ships ${shipDay()} · `}${esc(o.eta)}</small></span><span class="rc-price">${freightTxt(t, o)}</span></label>`).join('')}</div>
+    <p class="note" style="margin-top:.8rem">${I('truck')}<span>Freight is worked out on your order's packed weight, about ${kgTxt(t.kg)}.${t.back ? ' Backordered items ship as soon as they arrive.' : ''}</span></p>
     ${zone !== 'NZ' ? `<p class="note" style="margin-top:.8rem">${I('globe')}<span>NZ GST (${money(t.exGst)}) has been removed because this is an export. Your country may charge import duty or taxes on delivery.</span></p>` : ''}</fieldset>
     <div class="co-actions"><button class="btn btn-ghost" data-co-goto="1">${I('left', 'icon-sm')} Back</button><button class="btn btn-primary btn-lg" data-co-goto="3">Continue to payment ${I('arrow', 'icon-sm')}</button></div>`;
   else body = `<div class="review"><div class="r"><span>Ship to</span><span>${esc(CO.d.first + ' ' + CO.d.last)}, ${esc(CO.d.city)}, ${esc(COUNTRIES.find(c => c[0] === S.country)[1])}</span><button class="link-btn" data-co-goto="1">Change</button></div><div class="r"><span>Delivery</span><span>${esc(t.opt.name)} · ${esc(t.opt.eta)}</span><button class="link-btn" data-co-goto="2">Change</button></div></div>
@@ -636,7 +708,7 @@ function checkout() {
   return `<div class="co-header"><div class="wrap"><a class="logo" href="#/"><svg aria-hidden="true"><use href="#mark"/></svg><span class="logo-word"><span class="logo-name">Kauri <em>&amp;</em> Brass</span><span class="logo-sub">Turning Supply Co.</span></span></a><span class="secure">${I('lock', 'icon-sm')} Secure checkout</span></div></div>
   <div class="wrap"><ol class="steps">${steps.map((s, i) => `<li ${i + 1 === step ? 'aria-current="step"' : ''} class="${i + 1 < step ? 'done' : ''}">${s}</li>`).join('')}</ol>
     <div class="co-layout"><div>${body}</div>
-      <div class="panel summary"><h2 style="font-size:1.2rem">Order summary</h2><div class="mini-lines">${t.lines.map(l => `<div class="mini-line"><span class="thumb">${artOf(l.p, l.v.label)}<b>${l.qty}</b></span><span>${esc(l.p.name)}<small>${l.p.variants.length > 1 ? esc(l.v.label) : ''}${l.tier ? ` · ${l.tier.off * 100}% bulk` : ''}${l.sub ? ' · restock' : ''}</small></span><span>${money(l.total)}</span></div>`).join('')}</div>
+      <div class="panel summary"><h2 style="font-size:1.2rem">Order summary</h2><div class="mini-lines">${t.lines.map(l => `<div class="mini-line"><span class="thumb">${artOf(l.p, l.v.label)}<b>${l.qty}</b></span><span>${esc(l.p.name)}<small>${l.p.variants.length > 1 ? esc(l.v.label) : ''}${l.tier ? ` · ${l.tier.off * 100}% bulk` : ''}${l.sub ? ' · restock' : ''}${l.back ? ` · ${l.back} on backorder` : ''}</small></span><span>${money(l.total)}</span></div>`).join('')}</div>
         ${summaryHtml(t, { cta: false, editable: false }).replace('<div class="panel summary"><h2 style="font-size:1.3rem">Order summary</h2>', '<div>')}
       </div></div></div>`;
 }
@@ -663,7 +735,7 @@ function orderDone([id]) {
     <p class="eyebrow">Order ${esc(o.id)} · prototype</p>
     <h1>Thanks, your order is confirmed</h1>
     <p class="muted" style="font-size:1.08rem;max-width:60ch">In the live store you'd now get an email receipt with a GST invoice, and a tracking link once the parcel is on its way. ${o.pay === 'bank' ? 'Bank details would be on the invoice.' : ''}</p>
-    <ol class="timeline"><li class="done"><strong>Order placed</strong><span>${dateNZ(o.date)}</span></li><li><strong>Packed</strong><span>${o.pay === 'bank' ? 'When payment clears' : 'Within 1 working day'}</span></li><li><strong>Dispatched</strong><span>${esc(o.ship)}</span></li><li><strong>Delivered</strong><span>${esc(o.eta)}</span></li></ol>
+    <ol class="timeline"><li class="done"><strong>Order placed</strong><span>${dateNZ(o.date)}</span></li><li><strong>Packed</strong><span>${o.pay === 'bank' ? 'When payment clears' : 'Next working day'}</span></li><li><strong>Dispatched</strong><span>${esc(o.ship)}</span></li><li><strong>Delivered</strong><span>${esc(o.eta)}</span></li></ol>
     <div class="panel"><h2 style="font-size:1.25rem">Items</h2><div class="mini-lines" style="max-height:none">${o.lines.map(([c, v, q, sub]) => { const p = P(c); return `<div class="mini-line"><span class="thumb">${artOf(p, v)}<b>${q}</b></span><span>${esc(p.name)}<small>${p.variants.length > 1 ? esc(v) : ''}${sub ? ` · restock every ${sub} wks` : ''}</small></span><span class="mono">${variantOf(p, v).sku}</span></div>`; }).join('')}</div>
       <dl style="display:grid;grid-template-columns:1fr auto;gap:.4rem;margin:1rem 0 0;border-top:1px solid var(--border);padding-top:1rem"><dt>Payment</dt><dd style="margin:0">${pay}</dd><dt><strong>Total</strong></dt><dd style="margin:0"><strong>${money(o.total)}</strong></dd></dl></div>
     <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0 2.5rem"><a class="btn btn-primary" href="#/account">${I('refresh', 'icon-sm')} View in My Workshop</a><a class="btn btn-outline" href="#/shop">Continue shopping</a></div>
@@ -716,7 +788,7 @@ function qoRow(r, i) {
   const m = resolveSku(r.sku);
   return `<tr data-qo-row="${i}"><td><label class="sr-only" for="qo-s${i}">SKU ${i + 1}</label><input class="input mono" id="qo-s${i}" list="sku-list" placeholder="e.g. KB-GF-CAT-2OZ" value="${esc(r.sku)}" data-qo-sku="${i}" style="min-width:170px"></td><td>${qtyHtml(r.qty, 'sm', '', `data-qo-qty="${i}"`)}</td><td class="resolved ${r.sku && !m ? 'bad' : ''}" data-qo-res="${i}">${qoRes(r, m)}</td></tr>`;
 }
-const qoRes = (r, m) => m ? `${esc(m.p.name)}<small>${m.p.variants.length > 1 ? esc(m.v.label) + ' · ' : ''}${money(m.v.price)} each</small>` : r.sku ? 'SKU not found' : '<span class="muted">—</span>';
+const qoRes = (r, m) => m ? `${esc(m.p.name)}<small>${m.p.variants.length > 1 ? esc(m.v.label) + ' · ' : ''}${money(m.v.price)} each${{ low: ` · only ${m.v.qty} left`, back: ' · backorder', out: ' · sold out' }[avail(m.v)] || ''}</small>` : r.sku ? 'SKU not found' : '<span class="muted">—</span>';
 function quickOrder() {
   title = 'Quick order';
   return `<div class="wrap">${crumbs([['Quick order']])}
@@ -741,22 +813,31 @@ function quickOrder() {
 function shippingPage() {
   title = 'Shipping & delivery';
   const t = totals();
-  const rows = z => SHIPPING[z].options.map(o => `<tr><td>${esc(o.name)}</td><td>${o.price ? money(o.price) : 'Free'}</td><td>${esc(o.eta)}${o.freeEligible && SHIPPING[z].free ? `<br><small class="muted">Free on orders over ${money0(SHIPPING[z].free)}</small>` : ''}</td></tr>`).join('');
-  const head = '<thead><tr><th>Service</th><th>Price</th><th>Delivery time</th></tr></thead>';
+  // rate card: a row per weight band, a column per paid service, generated from SHIPPING so it can't drift from checkout
+  const rates = z => {
+    const Z = SHIPPING[z], paid = Z.options.filter(o => !o.pickup);
+    return `<table class="rate-table"><thead><tr><th>Packed weight</th>${paid.map(o => `<th>${esc(o.name)}</th>`).join('')}</tr></thead><tbody>
+      ${Z.bands.map(([max], i) => `<tr><td>${i ? `${kgTxt(Z.bands[i - 1][0])} – ${kgTxt(max)}` : `Up to ${kgTxt(max)}`}</td>${paid.map(o => `<td>${money(freight(Z, o, max))}</td>`).join('')}</tr>`).join('')}
+      <tr><td>Each extra kg over ${kgTxt(Z.bands.at(-1)[0])}</td>${paid.map(o => `<td>+${money(o.perKg ?? Z.perKg)}</td>`).join('')}</tr></tbody></table>
+      <ul>${Z.options.map(o => `<li><strong>${esc(o.name)}:</strong> ${esc(o.eta)}${o.pickup ? ', no freight charge' : ''}.</li>`).join('')}</ul>`;
+  };
   return `<div class="wrap">${crumbs([['Shipping & delivery']])}
-    <div class="page-head"><h1>Shipping & delivery</h1><p>${dispatchMsg()}. Every parcel is tracked.</p></div>
+    <div class="page-head"><h1>Shipping & delivery</h1><p>${dispatchMsg()}. Every parcel is tracked, and freight is always charged by weight.</p></div>
     <div class="info-grid"><div class="prose">
-      <h2 id="nz">New Zealand</h2><table class="rate-table">${head}<tbody>${rows('NZ')}</tbody></table>
-      <ul><li>Orders placed by <strong>2pm NZT</strong> on a working day are dispatched the same day.</li><li>Rural delivery addresses must use the rural service. Overnight is not available to rural addresses.</li><li>Parcel Collect and PO Box addresses are fine on NZ Standard.</li><li>Workshop pickup in Tauranga is free. We'll text you when your order is ready.</li></ul>
-      <h2 id="au">Australia</h2><table class="rate-table">${head}<tbody>${rows('AU')}</tbody></table>
-      <h2 id="world">Rest of the world</h2><table class="rate-table">${head}<tbody>${rows('INT')}</tbody></table>
-      <h3>GST, duties and customs</h3><ul><li>Prices on the site include NZ GST (15%). For delivery outside New Zealand, GST is removed at checkout.</li><li>Import duties or taxes may be charged by the destination country and are the buyer's responsibility.</li><li>Bulky items (chucks, presses, bowl blanks and display cases) carry an overseas surcharge: ${money0(HEAVY_SURCHARGE.AU)} to Australia and ${money0(HEAVY_SURCHARGE.INT)} elsewhere.</li></ul>
+      <h2 id="how" style="margin-top:0">How freight is worked out</h2>
+      <p>We add up the shipping weight of everything in your cart (it's listed on each product), add about ${PACKING_G} g for the box and padding, and charge the band that total falls in. Your cart shows the weight and the freight before you check out.</p>
+      <p>Big, light items such as display cases are listed at their courier (cubic) weight, so the freight you see is the freight you pay.</p>
+      <h2 id="nz">New Zealand</h2>${rates('NZ')}
+      <p>Orders ship the next working day, Monday to Friday. Rural addresses need the rural service. For workshop pickup, we'll text you when your order is ready.</p>
+      <h2 id="au">Australia</h2>${rates('AU')}
+      <h2 id="world">Rest of the world</h2>${rates('INT')}
+      <h3 id="backorders">Backorders</h3><p>When an item is on backorder, its page shows when it's due. Order it with everything else and it ships as soon as it arrives. Items marked <strong>Sold out</strong> can't be ordered for now; <a href="#/help">ask us</a> when they're due back.</p>
+      <h3>GST, duties and customs</h3><ul><li>Prices on the site include NZ GST (15%). For delivery outside New Zealand, GST is removed at checkout.</li><li>Import duties or taxes may be charged by the destination country and are the buyer's responsibility.</li></ul>
       <h3>Tracking</h3><p>You'll get a tracking link by email as soon as your parcel is dispatched.</p>
     </div>
-    <aside class="panel" style="position:sticky;top:96px"><h2 style="font-size:1.25rem">Estimate shipping</h2><p class="muted" style="font-size:.88rem">Based on your current cart (${money(t.sub)}).</p>
+    <aside class="panel" style="position:sticky;top:96px"><h2 style="font-size:1.25rem">Estimate shipping</h2><p class="muted" style="font-size:.88rem">${t.lines.length ? `Your cart: ${plural(t.count, 'item')}, packed weight about ${kgTxt(t.kg)}.` : 'Your cart is empty. Add items to see their freight.'}</p>
       <label class="sr-only" for="calc-country">Country</label><select class="select" id="calc-country" data-country style="width:100%;margin-bottom:1rem">${COUNTRIES.map(([cc, n]) => `<option value="${cc}" ${cc === S.country ? 'selected' : ''}>${n}</option>`).join('')}</select>
-      <div class="purchase-type">${t.Z.options.map(o => { const free = o.freeEligible && t.Z.free && t.sub >= t.Z.free; return `<div class="radio-card" style="cursor:default"><span class="rc-main"><strong>${esc(o.name)}</strong><small>${esc(o.eta)}</small></span><span class="rc-price">${free || !o.price ? 'Free' : money(o.price + t.heavy)}</span></div>`; }).join('')}</div>
-      ${t.toFree > 0 ? `<p style="font-size:.86rem;margin:.8rem 0 0;color:var(--kawakawa)">Add ${money(t.toFree)} more for free tracked shipping.</p>` : ''}
+      <div class="purchase-type">${t.Z.options.map(o => `<div class="radio-card" style="cursor:default"><span class="rc-main"><strong>${esc(o.name)}</strong><small>${esc(o.eta)}</small></span><span class="rc-price">${t.lines.length ? freightTxt(t, o) : '—'}</span></div>`).join('')}</div>
     </aside></div></div>`;
 }
 function helpPage() {
@@ -765,16 +846,19 @@ function helpPage() {
     ['Which bushings and drill bit do I need for a kit?', 'Every pen kit page has a “Complete the kit” box listing the exact bushings, drill bit and mandrel for that kit, and it can add them all at once. Bushings are also tagged with the kits they fit.'],
     ['Do I need a special lathe for pen turning?', 'Any lathe with a No. 2 Morse taper (MT2) headstock takes our standard mandrel. MT1 mandrels are available for smaller lathes.'],
     ['How does bulk pricing work?', 'Buy 5–9 of the same product and save 8%; buy 10 or more and save 15%. Variants count together, so 3 gold and 2 chrome Slimline kits gets the 5+ price. It applies automatically in the cart.'],
+    ['Where do I find spare tubes, refills and instructions for a kit?', 'On the kit’s own page, under “Spares, refills & instructions”. Every part page also lists the kits it fits, so you can check from either side.'],
+    ['How is shipping charged?', 'By weight. Each product lists its shipping weight, and your cart adds them up with the packaging and shows the freight before you check out. Orders ship the next working day.'],
+    ['Can I order something that’s out of stock?', 'If it says Backorder, yes: the page shows when it’s due and it ships as soon as it arrives. If it says Sold out, it can’t be ordered right now. Ask us and we’ll tell you when it’s due back.'],
     ['Do you ship overseas?', 'Yes. We ship tracked to Australia and worldwide. NZ GST is removed at checkout for overseas orders; local duties may apply on arrival.'],
     ['Do you offer club, school or trade accounts?', 'Yes. Clubs and schools can pay by bank transfer on invoice, and larger orders can be quoted. Get in touch with your club or school details.'],
-    ['Can I pick up my order?', 'Yes, free workshop pickup in Tauranga by appointment. Choose it at checkout.'],
+    ['Can I pick up my order?', 'Yes, from our Tauranga workshop by appointment, with no freight charge. Choose it at checkout.'],
     ['Do you sell lathes?', 'No. We focus on tools, parts and consumables, so our range stays deep where turners spend the most often.'],
   ];
   return `<div class="wrap">${crumbs([['Help & contact']])}
     <div class="page-head"><h1>Help & contact</h1><p>Real turners answer here. If you're stuck on a kit, send a photo and we'll help.</p></div>
     <div class="info-grid"><div>
       <section id="faq" class="faq"><h2 style="font-size:1.6rem">Frequently asked</h2>${faq.map(([q, a]) => `<details><summary>${esc(q)}</summary><div>${esc(a)}</div></details>`).join('')}</section>
-      <section id="returns" class="prose" style="margin-top:2.5rem"><h2>Returns & warranty</h2><ul><li>Unused items in original packaging can be returned within <strong>30 days</strong> for a refund or exchange.</li><li>Faulty plating, mechanisms or tools are replaced free, including return postage.</li><li>Cut timber and opened adhesives can't be returned unless they're faulty.</li><li>Your rights under the Consumer Guarantees Act are not affected.</li></ul></section>
+      <section id="returns" class="prose" style="margin-top:2.5rem"><h2>Faulty items &amp; returns</h2><ul><li>If something arrives faulty, damaged or isn't what you ordered, tell us and we'll replace or refund it, including the return freight.</li><li>We don't accept change-of-mind returns, so please check the fit before you order. Every kit page lists the bushings, drill and refill it takes, and we're happy to confirm by email.</li><li>Your rights under the Consumer Guarantees Act are not affected.</li></ul></section>
       <section class="panel" style="margin:2.5rem 0 4rem"><h2 style="font-size:1.4rem">Send us a message</h2>
         <form class="fields" data-fake="Thanks! In the live store this would reach the team inbox. (Prototype: nothing was sent.)">
           <div class="field"><label for="cf-n">Name</label><input class="input" id="cf-n" required autocomplete="name"></div>
@@ -797,7 +881,7 @@ function aboutPage() {
     <section class="about-hero">
       <div><p class="kicker">Our story</p><h1>Made for the people <em>at the lathe.</em></h1>
         <p class="pm-lede">Kauri &amp; Brass started with a simple frustration. In New Zealand, buying pen kits, bushings and consumables meant overseas shipping, US-dollar prices and a lot of guessing about what fits what.</p>
-        <p class="muted">So we keep a focused range of tools, parts and consumables, priced in NZ dollars, tagged by fit and sent from Tauranga within one working day. The name puts New Zealand's best-known timber next to the brass tube at the heart of every pen kit.</p>
+        <p class="muted">So we keep a focused range of tools, parts and consumables, priced in NZ dollars, tagged by fit and sent from Tauranga the next working day. The name puts New Zealand's best-known timber next to the brass tube at the heart of every pen kit.</p>
         <div class="hero-cta" style="margin-top:1.6rem"><a class="btn btn-primary" href="#/shop">Shop the range</a><a class="btn btn-outline" href="#/help">Get in touch</a></div></div>
       <img src="assets/img/workshop.webp" alt="A woodturning workshop with several people working at lathes" width="1600" height="1068">
     </section>
@@ -817,26 +901,27 @@ function prototypePage() {
     <div class="page-head"><p class="eyebrow">Proposal · ${new Date().getFullYear()}</p><h1>About this prototype</h1><p>A clickable, front-end-only proposal for a New Zealand woodturning tools, parts and consumables store. It shows brand, catalogue structure and the buying experience. It is not a working shop.</p></div>
     <div class="info-grid"><div class="prose">
       <h2>What's real and what's simulated</h2>
-      <ul><li><strong>Real:</strong> navigation, search with suggestions, faceted filtering, product pages, cart with tier pricing, shipping and GST calculation, reorder, quick order by SKU, responsive layouts.</li>
-        <li><strong>Simulated:</strong> the catalogue (${PRODUCTS.length} sample products modelled on typical supplier ranges), prices, stock levels, the demo account and order history, payment, and email.</li>
+      <ul><li><strong>Real:</strong> navigation, search with suggestions, faceted filtering, product pages with linked parts, spares and instructions, cart with tier pricing, weight-based freight, GST, stock limits and backorders, reorder, quick order by SKU, responsive layouts.</li>
+        <li><strong>Simulated:</strong> the catalogue (${PRODUCTS.length} sample products modelled on typical supplier ranges), prices, weights, freight rates, the sample stock file, the demo account and order history, payment, and email.</li>
         <li><strong>Not collected:</strong> checkout fields are pre-filled with dummy data and never sent. Cart, saved items and prototype orders live only in this browser's local storage.</li></ul>
       <h2>Brand system</h2>
       <p><strong>Kauri &amp; Brass, Turning Supply Co.</strong> Kauri is New Zealand's best-known timber; brass is the tube inside every pen kit. The mark is a turned spindle (bead, cove, flare) in brass on a walnut disc with growth rings.</p>
       <div class="swatch-row">${sw.map(([n, c]) => `<div><i style="background:${c}"></i><strong style="font-size:.85rem">${n}</strong><small>${c}</small></div>`).join('')}</div>
       <p style="margin-top:1rem"><span style="font-family:var(--font-display);font-size:1.6rem;font-weight:600">Besley</span>, a Clarendon-style slab with the feel of an old hardware catalogue, for display · <span style="font-weight:600">Archivo</span> for interface, with a condensed cut for labels · <span class="mono">IBM Plex Mono</span> for SKUs. Hairline rules and a steel-rule tick pattern carry the workshop theme; brass is kept for the moments that matter, like Add to cart.</p>
       <h2>Designed for repeat buyers</h2>
-      <ul><li><strong>Your usuals</strong> on the homepage and in My Workshop, built from order history, with one-tap add.</li><li><strong>Reorder all</strong> on any past order.</li><li><strong>Quick order</strong> by SKU, or by pasting a list from a spreadsheet.</li><li><strong>Automatic bulk tiers</strong> (5+ save 8%, 10+ save 15%), mixing variants.</li><li><strong>Restock reminders</strong> on consumables with 5% off.</li><li><strong>Complete the kit</strong> on pen kits, adding the matching bushings, drill and mandrel.</li><li><strong>List view</strong> in the catalogue for fast multi-item ordering.</li></ul>
+      <ul><li><strong>Your usuals</strong> on the homepage and in My Workshop, built from order history, with one-tap add.</li><li><strong>Reorder all</strong> on any past order.</li><li><strong>Quick order</strong> by SKU, or by pasting a list from a spreadsheet.</li><li><strong>Automatic bulk tiers</strong> (5+ save 8%, 10+ save 15%), mixing variants.</li><li><strong>Restock reminders</strong> on consumables with 5% off.</li><li><strong>Complete the kit</strong> on pen kits, adding the matching bushings, drill and mandrel.</li><li><strong>Spares, refills &amp; instructions</strong> on every kit, and <strong>Fits these kits</strong> on every part, from the same links.</li><li><strong>List view</strong> in the catalogue for fast multi-item ordering.</li></ul>
       <h2>Path to a live store</h2>
       <table class="rate-table"><thead><tr><th>Area</th><th>Proposed</th><th>Notes</th></tr></thead><tbody>
-        <tr><td>Catalogue & stock</td><td>Airtable (existing)</td><td>The product data here mirrors a flat Airtable table (SKU, name, category, variants, price, stock). Sync at build time or through a small serverless function.</td></tr>
+        <tr><td>Catalogue</td><td>Airtable (existing)</td><td>The product data here mirrors a flat Airtable table (SKU, name, variants, price, weight). Bushings, drills, spares and instruction PDFs are linked-record fields, so each link shows on both products.</td></tr>
+        <tr><td>Stock</td><td>One file: <span class="mono">assets/stock.csv</span></td><td>Columns sku, qty, backorder, eta. Either upload a fresh export from Airtable or Excel each day, or let the scheduled GitHub Action pull it from Airtable (read-only token) and redeploy. No server needed.</td></tr>
         <tr><td>Payments</td><td>Stripe (existing)</td><td>Stripe Checkout or the Payment Element: cards, Apple Pay, Google Pay and Afterpay. Card data never touches the site.</td></tr>
         <tr><td>Orders</td><td>Stripe webhook → Airtable</td><td>Writes orders and decrements stock automatically.</td></tr>
         <tr><td>Invoices</td><td>Stripe Invoicing or Xero</td><td>Replaces the Excel templates with automatic GST tax invoices. Also covers the bank-transfer option.</td></tr>
-        <tr><td>Shipping</td><td>NZ Post / NZ Couriers via a label tool</td><td>Live rates and tracking emails. The flat rates here are placeholders.</td></tr>
+        <tr><td>Shipping</td><td>Weight bands + a label tool</td><td>Freight is calculated from the packed weight using the courier's weight bands. The rates here are placeholders until the courier account rates are in.</td></tr>
         <tr><td>Hosting</td><td>Static host + serverless</td><td>This prototype already runs on GitHub Pages. Alternatively, the design could be applied to a hosted platform such as Shopify if the owner prefers a ready-made admin.</td></tr>
       </tbody></table>
       <h2>Known limitations</h2>
-      <ul><li>The supplier catalogue could not be inspected directly while this was built, so product names, ranges and prices are representative, not actual stock.</li><li>Product images are generated illustrations. Real product photography would replace them.</li><li>No back end: accounts, emails, payments and stock are simulated.</li></ul>
+      <ul><li>The supplier catalogue could not be inspected directly while this was built, so product names, ranges and prices are representative, not actual stock.</li><li>Product images are generated illustrations. Real product photography would replace them.</li><li>No back end: accounts, emails and payments are simulated.</li><li>Stock is a snapshot from the last update of the stock file. The site won't let anyone order more than that snapshot, but two people could still buy the last one between updates. The live store should re-check stock when Stripe confirms the payment.</li></ul>
     </div>
     <aside class="panel" style="position:sticky;top:96px"><h2 style="font-size:1.2rem">Try the key flows</h2><ol style="padding-left:1.2rem;margin:0;display:grid;gap:.5rem;font-size:.92rem"><li><a href="#/shop/pen-kits?Mechanism=Bolt%20action">Filter pen kits</a> by mechanism and plating</li><li>Open the <a href="#/p/slimline-twist-pen-kit">Slimline kit</a> and use “Complete the kit”</li><li>Search for <a href="#/search?q=ca%20glue">“ca glue”</a> or a SKU</li><li><a href="#/account">Reorder</a> a past order</li><li>Paste a list into <a href="#/quick-order">Quick order</a></li><li>Change the delivery country in the <a href="#/cart">cart</a></li><li>Run through <a href="#/checkout">checkout</a></li></ol></aside>
     </div></div>`;
@@ -936,7 +1021,7 @@ document.addEventListener('click', e => {
   if (t.classList.contains('sheet-backdrop') || d.close !== undefined) { e.preventDefault(); closeSheets(); return; }
   if (d.open) { e.preventDefault(); if (d.open !== 'cart' || $('#cart-drawer').hidden) { closeSheets(); openSheet(d.open); } return; }
   if (d.add) { e.preventDefault(); addToCart(d.add, d.v, +d.q || 1); return; }
-  if (d.addSet) { const codes = d.addSet.split(','); codes.forEach(c => addToCart(c, null, 1, 0, true)); toast(`<div><strong>Added ${plural(codes.length, 'item')} to your cart</strong><br><span style="color:#d8ccba">${esc(codes.map(c => P(c).name).join(', '))}</span></div><div class="t-acts"><button class="btn btn-accent" data-open="cart">View cart</button></div>`); return; }
+  if (d.addSet) { addMany(d.addSet.split(',').map(c => [c]), n => `Added ${plural(n, 'item')} to your cart`); return; }
   if (d.searchToggle !== undefined) { toggleSearch(); return; }
   if (d.save) { e.preventDefault(); toggleSave(d.save); if (pdp && route.path.startsWith('/p/')) updatePdp(); return; }
   if (d.step) {
@@ -949,36 +1034,37 @@ document.addEventListener('click', e => {
   if (d.thumb && pdp) { pdp.view = +d.thumb; updatePdp(`[data-thumb="${d.thumb}"]`); return; }
   if (d.pdpAdd !== undefined && pdp) { addToCart(pdp.p.code, pdp.v, pdp.qty, pdp.sub ? pdp.weeks : 0); return; }
   if (d.kitAdd !== undefined && pdp) {
-    addToCart(pdp.p.code, pdp.v, pdp.qty, pdp.sub ? pdp.weeks : 0, true);
-    const extra = $$('[data-need]:checked').map(c => c.dataset.need);
-    extra.forEach(c => addToCart(c, null, 1, 0, true));
-    toast(`<div><strong>Added ${1 + extra.length} items to your cart</strong><br><span style="color:#d8ccba">${esc(pdp.p.name)}${extra.length ? ' + ' + plural(extra.length, 'matching part') : ''}</span></div><div class="t-acts"><button class="btn btn-ghost-light" data-open="cart">View cart</button><a class="btn btn-accent" href="#/checkout">Checkout</a></div>`);
+    addMany([[pdp.p.code, pdp.v, pdp.qty, pdp.sub ? pdp.weeks : 0], ...$$('[data-need]:checked').map(c => [c.dataset.need])], n => `Added ${plural(n, 'item')} to your cart`);
     updatePdp(); return;
   }
   if (d.rowAdd) { const r = t.closest('[data-row]'); addToCart(d.rowAdd, $('[data-row-var]', r)?.value, +$('input[type=number]', r).value || 1); return; }
   if (d.reorder) {
     const o = allOrders().find(x => x.id === d.reorder);
-    o.lines.forEach(([c, v, q]) => addToCart(c, v, q, 0, true));
-    toast(`<div><strong>Order ${esc(o.id)} added to your cart</strong><br><span style="color:#d8ccba">${plural(o.lines.length, 'line')}, at today's prices</span></div><div class="t-acts"><button class="btn btn-accent" data-open="cart">View cart</button></div>`); return;
+    addMany(o.lines.map(([c, v, q]) => [c, v, q]), n => `Added ${plural(n, 'line')} from ${esc(o.id)}, at today's prices`); return;
   }
-  if (d.addUsuals) { const u = usuals().slice(0, +d.addUsuals); u.forEach(x => addToCart(x.code, x.v, 1, 0, true)); toast(`<div><strong>Added ${plural(u.length, 'usual')} to your cart</strong></div><div class="t-acts"><button class="btn btn-accent" data-open="cart">View cart</button></div>`); return; }
+  if (d.addUsuals) { addMany(usuals().slice(0, +d.addUsuals).map(x => [x.code, x.v]), n => `Added ${plural(n, 'usual')} to your cart`); return; }
   if (d.coGoto) { e.preventDefault(); if (+d.coGoto === 3 && $('[data-ship]:checked')) { S.ship = $('[data-ship]:checked').value; save('ship'); } CO.step = +d.coGoto; render(true); window.scrollTo(0, 0); return; }
   if (d.coPlace !== undefined) { e.preventDefault(); placeOrder(); return; }
   if (d.fakePay !== undefined) { toast('<div><strong>Wallet payments are illustrative</strong><br><span style="color:#d8ccba">Use Secure checkout to walk through the flow.</span></div>'); return; }
   if (d.qoAddrow !== undefined) { QO.rows.push({ sku: '', qty: 1 }); $('#qo-body').insertAdjacentHTML('beforeend', qoRow(QO.rows.at(-1), QO.rows.length - 1)); $(`#qo-s${QO.rows.length - 1}`).focus(); return; }
   if (d.qoAddall !== undefined) {
     const ok = QO.rows.map(r => [resolveSku(r.sku), r.qty]).filter(([m]) => m);
-    ok.forEach(([m, q]) => addToCart(m.p.code, m.v.label, q, 0, true));
-    toast(ok.length ? `<div><strong>Added ${plural(ok.length, 'line')} to your cart</strong></div><div class="t-acts"><button class="btn btn-accent" data-open="cart">View cart</button></div>` : '<div><strong>Enter at least one valid SKU</strong></div>');
-    if (ok.length) { QO.rows = Array.from({ length: 5 }, () => ({ sku: '', qty: 1 })); render(true); }
+    if (!ok.length) { toast('<div><strong>Enter at least one valid SKU</strong></div>'); return; }
+    if (addMany(ok.map(([m, q]) => [m.p.code, m.v.label, q]), n => `Added ${plural(n, 'line')} to your cart`)) { QO.rows = Array.from({ length: 5 }, () => ({ sku: '', qty: 1 })); render(true); }
     return;
   }
   if (d.qoSample !== undefined) { $('#qo-paste').value = 'KB-GF-CAT-2OZ, 2\nKB-TR-RC-BLA 5\nKB-AB-CR-P240\t3\nKB-TR-T7-10PAC, 2\nKB-XX-NOPE 1'; return; }
   if (d.qoPaste !== undefined) {
     const lines = $('#qo-paste').value.split(/\n/).map(s => s.trim()).filter(Boolean);
-    const added = [], bad = [];
-    lines.forEach(l => { const [sku, q] = l.split(/[\s,;]+/); const m = resolveSku(sku); m ? (addToCart(m.p.code, m.v.label, +q || 1, 0, true), added.push(`${+q || 1} × ${m.p.name}${m.p.variants.length > 1 ? ' (' + m.v.label + ')' : ''}`)) : bad.push(sku); });
-    $('#qo-result').innerHTML = (added.length ? `<p style="color:var(--kawakawa);margin:0 0 .4rem"><strong>${I('check', 'icon-sm')} Added ${plural(added.length, 'line')}:</strong> ${added.map(esc).join(', ')}</p>` : '') + (bad.length ? `<p style="color:var(--rimu);margin:0">Not found: ${bad.map(esc).join(', ')}</p>` : '');
+    const added = [], bad = [], out = [];
+    lines.forEach(l => {
+      const [sku, q] = l.split(/[\s,;]+/), m = resolveSku(sku), want = +q || 1;
+      if (!m) return bad.push(sku);
+      const got = addToCart(m.p.code, m.v.label, want, 0, true), name = m.p.name + (m.p.variants.length > 1 ? ' (' + m.v.label + ')' : '');
+      if (got) added.push(`${got} × ${name}`);
+      if (got < want) out.push(got ? `${name}: only ${got} available` : `${name}: sold out`);
+    });
+    $('#qo-result').innerHTML = (added.length ? `<p style="color:var(--kawakawa);margin:0 0 .4rem"><strong>${I('check', 'icon-sm')} Added ${plural(added.length, 'line')}:</strong> ${added.map(esc).join(', ')}</p>` : '') + (out.length ? `<p style="color:var(--amber);margin:0 0 .4rem">Not available: ${out.map(esc).join(', ')}</p>` : '') + (bad.length ? `<p style="color:var(--rimu);margin:0">Not found: ${bad.map(esc).join(', ')}</p>` : '');
     if (added.length) toast(`<div><strong>Added ${plural(added.length, 'line')} to your cart</strong></div><div class="t-acts"><button class="btn btn-accent" data-open="cart">View cart</button></div>`);
     return;
   }
@@ -1000,7 +1086,7 @@ document.addEventListener('change', e => {
   if (d.ship !== undefined) { S.ship = t.value; save('ship'); render(true); return; }
   if (d.pay !== undefined) { CO.pay = t.value; render(true); $(`[data-pay][value="${t.value}"]`)?.focus(); return; }
   if (d.lineQty !== undefined) { setQty(+d.lineQty, +t.value); return; }
-  if (d.pdpQty !== undefined && pdp) { const st = document.activeElement?.dataset?.step; pdp.qty = Math.max(1, Math.min(999, +t.value || 1)); updatePdp(st ? `.buy [data-step="${st}"]` : '#pdp-qty'); return; }
+  if (d.pdpQty !== undefined && pdp) { const st = document.activeElement?.dataset?.step; pdp.qty = Math.max(1, Math.min(maxQty(variantOf(pdp.p, pdp.v)), +t.value || 1)); updatePdp(st ? `.buy [data-step="${st}"]` : '#pdp-qty'); return; }
   if (d.ptype !== undefined && pdp) { pdp.sub = +t.value; updatePdp(`[data-ptype][value="${t.value}"]`); return; }
   if (d.weeks !== undefined && pdp) { pdp.weeks = +t.value; updatePdp('[data-weeks]'); return; }
   if (d.qoQty !== undefined) { QO.rows[+d.qoQty].qty = Math.max(1, +t.value || 1); return; }
@@ -1025,6 +1111,14 @@ document.addEventListener('submit', e => {
 });
 
 // ---------------------------------------------------------------- boot
+// Stock first, so nothing renders as orderable that isn't. If the file can't load, the catalogue stays usable.
+try {
+  const r = await fetch('assets/stock.csv', { cache: 'no-cache' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const { unknown, missing } = applyStock(await r.text());
+  if (unknown.length || missing.length) console.warn('stock.csv: unknown SKUs', unknown, '· missing (treated as sold out)', missing);
+} catch (e) { console.warn('Stock file not loaded, showing everything as available:', e.message); }
 buildChrome();
+fitCart();
 refreshCart();
 render();

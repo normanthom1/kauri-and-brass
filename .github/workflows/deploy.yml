@@ -26,7 +26,17 @@ jobs:
         with:
           node-version: 20
 
-      - name: Catalogue integrity check
+      # Without Airtable, the committed assets/stock.csv (uploaded by hand) is used as is.
+      - name: Pull stock from Airtable
+        if: vars.AIRTABLE_BASE != ''
+        env:
+          AIRTABLE_TOKEN: ${{ secrets.AIRTABLE_TOKEN }}
+          AIRTABLE_BASE: ${{ vars.AIRTABLE_BASE }}
+          AIRTABLE_TABLE: ${{ vars.AIRTABLE_TABLE }}
+        run: node scripts/airtable-stock.mjs
+
+      # Fails (and keeps the last good site live) if the stock file is missing a SKU or has an unknown one.
+      - name: Catalogue and stock check
         run: npm test
 
       - name: Stage site (no build step, static files only)
