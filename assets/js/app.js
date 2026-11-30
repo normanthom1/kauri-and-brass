@@ -256,6 +256,7 @@ const ROUTES = [
   [/^\/help$/, helpPage],
   [/^\/about$/, aboutPage],
   [/^\/prototype$/, prototypePage],
+  [/^\/data-model$/, dataModelPage],
 ];
 let title = '';
 function render(soft = false) {
@@ -911,6 +912,7 @@ function prototypePage() {
       <h2>Designed for repeat buyers</h2>
       <ul><li><strong>Your usuals</strong> on the homepage and in My Workshop, built from order history, with one-tap add.</li><li><strong>Reorder all</strong> on any past order.</li><li><strong>Quick order</strong> by SKU, or by pasting a list from a spreadsheet.</li><li><strong>Automatic bulk tiers</strong> (5+ save 8%, 10+ save 15%), mixing variants.</li><li><strong>Restock reminders</strong> on consumables with 5% off.</li><li><strong>Complete the kit</strong> on pen kits, adding the matching bushings, drill and mandrel.</li><li><strong>Spares, refills &amp; instructions</strong> on every kit, and <strong>Fits these kits</strong> on every part, from the same links.</li><li><strong>List view</strong> in the catalogue for fast multi-item ordering.</li></ul>
       <h2>Path to a live store</h2>
+      <p>The tables, links and Stripe / Xero integrations are drawn in the <a href="#/data-model">interactive data model</a>.</p>
       <table class="rate-table"><thead><tr><th>Area</th><th>Proposed</th><th>Notes</th></tr></thead><tbody>
         <tr><td>Catalogue</td><td>Airtable (existing)</td><td>The product data here mirrors a flat Airtable table (SKU, name, variants, price, weight). Bushings, drills, spares and instruction PDFs are linked-record fields, so each link shows on both products.</td></tr>
         <tr><td>Stock</td><td>One file: <span class="mono">assets/stock.csv</span></td><td>Columns sku, qty, backorder, eta. Either upload a fresh export from Airtable or Excel each day, or let the scheduled GitHub Action pull it from Airtable (read-only token) and redeploy. No server needed.</td></tr>
@@ -923,8 +925,16 @@ function prototypePage() {
       <h2>Known limitations</h2>
       <ul><li>The supplier catalogue could not be inspected directly while this was built, so product names, ranges and prices are representative, not actual stock.</li><li>Product images are generated illustrations. Real product photography would replace them.</li><li>No back end: accounts, emails and payments are simulated.</li><li>Stock is a snapshot from the last update of the stock file. The site won't let anyone order more than that snapshot, but two people could still buy the last one between updates. The live store should re-check stock when Stripe confirms the payment.</li></ul>
     </div>
-    <aside class="panel" style="position:sticky;top:96px"><h2 style="font-size:1.2rem">Try the key flows</h2><ol style="padding-left:1.2rem;margin:0;display:grid;gap:.5rem;font-size:.92rem"><li><a href="#/shop/pen-kits?Mechanism=Bolt%20action">Filter pen kits</a> by mechanism and plating</li><li>Open the <a href="#/p/slimline-twist-pen-kit">Slimline kit</a> and use “Complete the kit”</li><li>Search for <a href="#/search?q=ca%20glue">“ca glue”</a> or a SKU</li><li><a href="#/account">Reorder</a> a past order</li><li>Paste a list into <a href="#/quick-order">Quick order</a></li><li>Change the delivery country in the <a href="#/cart">cart</a></li><li>Run through <a href="#/checkout">checkout</a></li></ol></aside>
+    <aside class="panel" style="position:sticky;top:96px"><h2 style="font-size:1.2rem">Try the key flows</h2><ol style="padding-left:1.2rem;margin:0;display:grid;gap:.5rem;font-size:.92rem"><li><a href="#/shop/pen-kits?Mechanism=Bolt%20action">Filter pen kits</a> by mechanism and plating</li><li>Open the <a href="#/p/slimline-twist-pen-kit">Slimline kit</a> and use “Complete the kit”</li><li>Search for <a href="#/search?q=ca%20glue">“ca glue”</a> or a SKU</li><li><a href="#/account">Reorder</a> a past order</li><li>Paste a list into <a href="#/quick-order">Quick order</a></li><li>Change the delivery country in the <a href="#/cart">cart</a></li><li>Run through <a href="#/checkout">checkout</a></li><li>Explore the <a href="#/data-model">data model</a> behind the live store</li></ol></aside>
     </div></div>`;
+}
+// The diagram module only loads on this route.
+function dataModelPage(m, q) {
+  title = 'Data model';
+  requestAnimationFrame(() => { const el = $('#er-root'); if (el) import('./er.js').then(er => el.isConnected && er.mount(el, q.get('t'))); });
+  return `<div class="wrap">${crumbs([['About this prototype', '#/prototype'], ['Data model']])}
+    <div class="page-head"><p class="eyebrow">Proposal · live store</p><h1>Data model</h1><p>How the live store's data fits together: the Airtable tables, and the Stripe, Xero and website objects they sync with. Select a table to trace its links, or follow a link field to the table it points to.</p></div></div>
+  <div id="er-root"><p class="wrap muted">Loading the diagram…</p></div>`;
 }
 function notFound() {
   title = 'Not found';
@@ -948,7 +958,7 @@ function buildChrome() {
       <div class="ms-tiles"><a href="#/account">${I('refresh')}Reorder</a><a href="#/quick-order">${I('clipboard')}Quick order</a><a href="#/saved">${I('heart')}Saved items</a><a href="#/account#orders">${I('user')}My workshop</a></div>
       <a class="ms-start" href="#/#start"><span><strong>New to turning? Start here</strong><small>The starter set: everything except the lathe</small></span>${I('arrow')}</a>
       ${DEPTS.map(([d, ids]) => `<div class="ms-dept"><p class="kicker">${d}</p><ul>${ids.map(id => `<li><a href="#/shop/${id}">${esc(catOf(id).name)}<small>${catCount(id)}</small></a></li>`).join('')}</ul></div>`).join('')}
-      <ul class="plain"><li><a href="#/shop">${I('layers')} Shop everything</a></li><li><a href="#/shipping">${I('truck')} Shipping &amp; delivery</a></li><li><a href="#/help">${I('phone')} Help &amp; contact</a></li><li><a href="#/about">${I('pin')} About us</a></li><li><a href="#/prototype">${I('info')} About this prototype</a></li></ul>
+      <ul class="plain"><li><a href="#/shop">${I('layers')} Shop everything</a></li><li><a href="#/shipping">${I('truck')} Shipping &amp; delivery</a></li><li><a href="#/help">${I('phone')} Help &amp; contact</a></li><li><a href="#/about">${I('pin')} About us</a></li><li><a href="#/prototype">${I('info')} About this prototype</a></li><li><a href="#/data-model">${I('database')} Data model</a></li></ul>
     </div>`;
   $('#cur').innerHTML = Object.keys(CURRENCIES).map(c => `<option ${c === S.cur ? 'selected' : ''}>${c}</option>`).join('');
 }

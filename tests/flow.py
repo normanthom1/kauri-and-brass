@@ -21,7 +21,7 @@ def check(name, cond):
 
 ROUTES = ['/', '/shop', '/shop/pen-kits', '/shop/blanks/native', '/search?q=glue', '/p/slimline-twist-pen-kit', '/p/thin-ca-glue',
           '/p/pen-turning-starter-set', '/p/7mm-replacement-brass-tubes', '/p/14-5mm-brad-point-drill-bit', '/cart', '/checkout', '/account', '/saved',
-          '/quick-order', '/shipping', '/help', '/about', '/prototype', '/nope']
+          '/quick-order', '/shipping', '/help', '/about', '/prototype', '/data-model', '/nope']
 # Client: freight is always by weight (no free shipping), no change-of-mind returns, orders ship next working day.
 BANNED = re.compile(r'free (nz |tracked |australian )?(shipping|delivery|freight)|free over|30[- ]day|unused|same-day', re.I)
 
@@ -48,6 +48,18 @@ with sync_playwright() as p:
         if BANNED.search(pg.inner_text('body')): banned.append(r)
     check('D no free-shipping / unused-returns / same-day copy', not banned)
     if banned: print(banned)
+    go(pg, '/data-model'); pg.wait_for_timeout(600)
+    check('D data model draws 18 tables and 34 links', pg.locator('.er-card').count() == 18 and pg.locator('.er-svg > g').count() == 34)
+    pg.locator('.er-panel [data-go="orders"]').click(); pg.wait_for_timeout(300)
+    check('D data model: Orders highlights its 9 links', pg.locator('.er-card.hl').count() == 9 and pg.locator('.er-svg > g.hl').count() == 9 and 't=orders' in pg.url)
+    pg.locator('.er-card[data-t="orders"] [data-go="customers"]').click(); pg.wait_for_timeout(300)
+    check('D data model: link field jumps to its table', pg.locator('.er-panel h2').inner_text() == 'Customers')
+    pg.click('[data-er-ext]'); pg.wait_for_timeout(200)
+    check('D data model: integrations toggle hides external links', pg.locator('.er-svg > g').count() == 20 and pg.locator('.er-card.ext').first.is_hidden())
+    pg.click('[data-er-ext]'); pg.fill('[data-er-q]', 'xero'); pg.wait_for_timeout(200)
+    check('D data model: search highlights matching tables', pg.locator('.er-card.hl').count() >= 4 and pg.locator('.er-f.match').count() >= 4)
+    go(pg, '/data-model?t=skus'); pg.wait_for_timeout(600)
+    check('D data model: deep link selects a table', pg.locator('.er-panel h2').inner_text() == 'SKUs' and pg.locator('.er-card.sel').count() == 1)
     go(pg, '/p/slimline-twist-pen-kit')
     parts = pg.locator('.parts').inner_text()
     check('D kit links spare tubes, refills + instructions', '7mm Replacement Brass Tubes' in parts and 'Cross-style' in parts and 'Assembly instructions' in parts)

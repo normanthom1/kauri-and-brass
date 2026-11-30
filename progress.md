@@ -3,6 +3,11 @@
 Client-facing ecommerce prototype for a NZ woodturning tools/parts/consumables business.
 Resume from here after a context reset.
 
+## Data model (2026-11-30)
+- `docs/data-model.md`: Airtable as system of record (15 tables), one Xero invoice per order, Airtable owns stock (calculated On hand, no stored count), reminder-email restocks. `scripts/airtable-stock.mjs` reads the SKUs table (On hand, Active only).
+- Interactive ER diagram at `#/data-model` (`assets/js/er.js`, lazy-loaded): 18 cards (15 tables + Website, Stripe, Xero), 34 crow's-foot links, select/trace, link-field jump, search, all-fields and integrations toggles, pan/zoom/pinch, deep links `?t=<table>`. The model is hand-copied in er.js: keep it in step with the doc.
+- Validation: `tests/flow.py` 102/102.
+
 ## Client feedback round 1 (2026-11-30)
 Client approved layouts and flows ("pretty much what I had in mind"). Details (products, prices, copy) are theirs to supply. Corrections applied:
 - **Freight scales with weight, never free.** Removed the $100/$250 free-shipping thresholds, progress bar and bulky surcharge. Each row has `w` (grams; variants `[label, Δprice, weight×]`), cart = Σ weight + `PACKING_G` 150 g → weight band per zone/service (`SHIPPING`, `freight()` in data.js). Bulky items carry cubic weight. Shipping page rate card is generated from the same table.

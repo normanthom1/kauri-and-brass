@@ -3,8 +3,9 @@
 // Token: an Airtable personal access token with only data.records:read, on only this base.
 import { writeFileSync } from 'node:fs';
 
-const { AIRTABLE_TOKEN, AIRTABLE_BASE } = process.env, AIRTABLE_TABLE = process.env.AIRTABLE_TABLE || 'Products';
-const FIELDS = { sku: 'SKU', qty: 'Stock', back: 'Backorder', eta: 'ETA' }; // Airtable field names: change to match the base
+const { AIRTABLE_TOKEN, AIRTABLE_BASE } = process.env, AIRTABLE_TABLE = process.env.AIRTABLE_TABLE || 'SKUs';
+// Field names from docs/data-model.md (SKUs table): change to match the base
+const FIELDS = { sku: 'SKU', qty: 'On hand', back: 'Backorder', eta: 'ETA' }, ACTIVE = 'Active';
 if (!AIRTABLE_TOKEN || !AIRTABLE_BASE) throw new Error('Set AIRTABLE_TOKEN and AIRTABLE_BASE');
 
 const rows = [];
@@ -12,6 +13,7 @@ let offset;
 do {
   const u = new URL(`https://api.airtable.com/v0/${AIRTABLE_BASE}/${encodeURIComponent(AIRTABLE_TABLE)}`);
   Object.values(FIELDS).forEach(f => u.searchParams.append('fields[]', f));
+  u.searchParams.set('filterByFormula', `{${ACTIVE}}`); // inactive SKUs aren't on the site, so they'd fail the deploy check
   if (offset) u.searchParams.set('offset', offset);
   const r = await fetch(u, { headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` } });
   if (!r.ok) throw new Error(`Airtable ${r.status}: ${await r.text()}`);
