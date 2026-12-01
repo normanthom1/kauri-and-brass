@@ -831,11 +831,10 @@ button.er-row .er-ft { color: var(--ink-2); }
 .er-b-pk { background: var(--brass); color: var(--night); }
 .er-b-fk { background: var(--ink); color: var(--paper); }
 .er-b-uk { background: none; box-shadow: inset 0 0 0 1px var(--ink-3); }
-.er-b-calc { background: none; box-shadow: inset 0 0 0 1px var(--rule-2); color: var(--ink-3); font-style: italic; }
-.er-b-fn { background: var(--forest-lt); color: var(--forest-ink); }
+.er-b-snap { background: none; box-shadow: inset 0 0 0 1px var(--rule-2); color: var(--ink-3); font-style: italic; }
+.er-b-sys { background: var(--forest-lt); color: var(--forest-ink); }
 .er-b-stripe { background: #e9e8fb; color: #4440b3; }
 .er-b-xero { background: #dff1f2; color: #0b5f66; }
-.er-b-site { background: #e3e8ee; color: #3a4a5c; }
 .er-hint { position: absolute; left: .75rem; bottom: .6rem; margin: 0; padding: .3rem .6rem; border-radius: var(--r); background: rgb(251 248 243 / .92); font-size: .74rem; color: var(--ink-3); pointer-events: none; transition: background .2s, color .2s; }
 .er-vp.nudge .er-hint { background: var(--ink); color: var(--paper); }
 .er-panel { min-height: 0; overflow: auto; padding: 1.2rem 1.3rem 1.4rem; border: 1px solid var(--rule-2); border-radius: var(--r-lg); background: var(--card); font-size: .9rem; }

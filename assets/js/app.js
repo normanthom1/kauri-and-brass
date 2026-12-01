@@ -742,9 +742,9 @@ function orderDone([id]) {
     <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0 2.5rem"><a class="btn btn-primary" href="#/account">${I('refresh', 'icon-sm')} View in My Workshop</a><a class="btn btn-outline" href="#/shop">Continue shopping</a></div>
     <h2 style="font-size:1.4rem">Behind the scenes in the live store</h2>
     <div class="integr">
-      <div class="panel"><h3>${I('card')} Stripe</h3><p class="muted" style="margin:0">The payment is captured through Stripe Checkout or the Payment Element. A webhook confirms the order.</p></div>
-      <div class="panel"><h3>${I('database')} Airtable</h3><p class="muted" style="margin:0">The webhook writes the order to an Orders table and decrements stock on the Products table. This uses your existing inventory base.</p></div>
-      <div class="panel"><h3>${I('file')} Invoice</h3><p class="muted" style="margin:0">A GST tax invoice is generated automatically by Stripe Invoicing or Xero, replacing the manual Excel template.</p></div>
+      <div class="panel"><h3>${I('card')} Stripe</h3><p class="muted" style="margin:0">The payment is taken on Stripe Checkout, Stripe's hosted payment page. A webhook tells the store it's paid.</p></div>
+      <div class="panel"><h3>${I('database')} Store database</h3><p class="muted" style="margin:0">The order, its lines and the stock movements are written in one transaction, so the last unit can't be sold twice.</p></div>
+      <div class="panel"><h3>${I('file')} Xero invoice</h3><p class="muted" style="margin:0">A GST tax invoice is created in Xero automatically, replacing the manual Excel template.</p></div>
     </div>
   </div></div>`;
 }
@@ -767,7 +767,7 @@ function account() {
             <details class="order-body"><summary class="link-btn" style="padding:.6rem 0;display:inline-block;cursor:pointer">${plural(o.lines.reduce((a, l) => a + l[2], 0), 'item')} · ${esc(o.ship)}</summary>${o.lines.map(([c, v, q]) => { const p = P(c); return `<div class="mini-line"><span class="thumb">${artOf(p, v)}<b>${q}</b></span><span><a href="#/p/${p.slug}" style="color:var(--ink)">${esc(p.name)}</a><small>${p.variants.length > 1 ? esc(v) + ' · ' : ''}${variantOf(p, v).sku}</small></span><button class="btn btn-outline btn-sm" data-add="${c}" data-v="${esc(v)}" data-q="${q}">Buy again</button></div>`; }).join('')}</details></div>`).join('')}
         </section>
         <section class="acct-section" id="restock"><h2>Restock reminders</h2>
-          <div class="panel"><p style="margin:0 0 .6rem">Choose <strong>“Restock every N weeks”</strong> on any consumable (CA glue, refills, abrasives, tubes) for 5% off and a reminder before you run out.</p><p class="muted" style="margin:0;font-size:.88rem">In the live store these would be managed here (skip, change interval or cancel), powered by Stripe subscriptions or simple email reminders.</p></div>
+          <div class="panel"><p style="margin:0 0 .6rem">Choose <strong>“Restock every N weeks”</strong> on any consumable (CA glue, refills, abrasives, tubes) for 5% off and a reminder before you run out.</p><p class="muted" style="margin:0;font-size:.88rem">In the live store these would be managed here (skip, change interval or cancel), with an email reminder before each one is due.</p></div>
         </section>
       </div>
     </div></div>`;
@@ -805,7 +805,7 @@ function quickOrder() {
         <textarea class="input mono" id="qo-paste" rows="7" placeholder="KB-GF-CAT-2OZ, 2&#10;KB-TR-RC-BLA  5&#10;KB-AB-CR-P240	3"></textarea>
         <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem"><button class="btn btn-primary" data-qo-paste>Add pasted items</button><button class="btn btn-ghost" data-qo-sample>Use sample list</button></div>
         <div id="qo-result" aria-live="polite" style="margin-top:.8rem;font-size:.88rem"></div>
-        <p class="note" style="margin-top:1rem">${I('info')}<span>In the live store, SKUs match the Airtable inventory codes, and these lines could be pasted straight from your Excel order sheets.</span></p>
+        <p class="note" style="margin-top:1rem">${I('info')}<span>In the live store, SKUs are the same codes used in the store's stock records, and these lines could be pasted straight from your Excel order sheets.</span></p>
       </div>
     </div></div>`;
 }
@@ -914,16 +914,16 @@ function prototypePage() {
       <h2>Path to a live store</h2>
       <p>The tables, links and Stripe / Xero integrations are drawn in the <a href="#/data-model">interactive data model</a>.</p>
       <table class="rate-table"><thead><tr><th>Area</th><th>Proposed</th><th>Notes</th></tr></thead><tbody>
-        <tr><td>Catalogue</td><td>Airtable (existing)</td><td>The product data here mirrors a flat Airtable table (SKU, name, variants, price, weight). Bushings, drills, spares and instruction PDFs are linked-record fields, so each link shows on both products.</td></tr>
-        <tr><td>Stock</td><td>One file: <span class="mono">assets/stock.csv</span></td><td>Columns sku, qty, backorder, eta. Either upload a fresh export from Airtable or Excel each day, or let the scheduled GitHub Action pull it from Airtable (read-only token) and redeploy. No server needed.</td></tr>
-        <tr><td>Payments</td><td>Stripe (existing)</td><td>Stripe Checkout or the Payment Element: cards, Apple Pay, Google Pay and Afterpay. Card data never touches the site.</td></tr>
-        <tr><td>Orders</td><td>Stripe webhook → Airtable</td><td>Writes orders and decrements stock automatically.</td></tr>
-        <tr><td>Invoices</td><td>Stripe Invoicing or Xero</td><td>Replaces the Excel templates with automatic GST tax invoices. Also covers the bank-transfer option.</td></tr>
+        <tr><td>Catalogue</td><td>Store database, managed in the admin</td><td>Products, SKUs, prices, weights, photos, instruction PDFs and part links are edited in the Django admin and live as soon as they're saved. Each part link is entered once, on the kit, and shows on both products.</td></tr>
+        <tr><td>Stock</td><td>A stock ledger</td><td>Every delivery, sale, return and stocktake is a stock movement, and on-hand counts update in the same transaction. This prototype reads a snapshot from <span class="mono">assets/stock.csv</span> instead.</td></tr>
+        <tr><td>Payments</td><td>Stripe (existing)</td><td>Stripe Checkout: cards, Apple Pay, Google Pay and Afterpay. Card data never touches the site.</td></tr>
+        <tr><td>Orders</td><td>Stripe webhook → store database</td><td>Writes the order and its stock movements in one transaction.</td></tr>
+        <tr><td>Invoices</td><td>Xero (existing)</td><td>One GST tax invoice per order, replacing the Excel templates. Also covers bank transfer on invoice for trade customers.</td></tr>
         <tr><td>Shipping</td><td>Weight bands + a label tool</td><td>Freight is calculated from the packed weight using the courier's weight bands. The rates here are placeholders until the courier account rates are in.</td></tr>
-        <tr><td>Hosting</td><td>Static host + serverless</td><td>This prototype already runs on GitHub Pages. Alternatively, the design could be applied to a hosted platform such as Shopify if the owner prefers a ready-made admin.</td></tr>
+        <tr><td>Hosting</td><td>One Django app, DigitalOcean Sydney</td><td>The shop, admin and database in one place. This prototype runs on GitHub Pages.</td></tr>
       </tbody></table>
       <h2>Known limitations</h2>
-      <ul><li>The supplier catalogue could not be inspected directly while this was built, so product names, ranges and prices are representative, not actual stock.</li><li>Product images are generated illustrations. Real product photography would replace them.</li><li>No back end: accounts, emails and payments are simulated.</li><li>Stock is a snapshot from the last update of the stock file. The site won't let anyone order more than that snapshot, but two people could still buy the last one between updates. The live store should re-check stock when Stripe confirms the payment.</li></ul>
+      <ul><li>The supplier catalogue could not be inspected directly while this was built, so product names, ranges and prices are representative, not actual stock.</li><li>Product images are generated illustrations. Real product photography would replace them.</li><li>No back end: accounts, emails and payments are simulated.</li><li>Stock is a snapshot from the last update of the stock file. The site won't let anyone order more than that snapshot, but two people could still buy the last one between updates. The live store checks and commits stock in its database when Stripe confirms the payment.</li></ul>
     </div>
     <aside class="panel" style="position:sticky;top:96px"><h2 style="font-size:1.2rem">Try the key flows</h2><ol style="padding-left:1.2rem;margin:0;display:grid;gap:.5rem;font-size:.92rem"><li><a href="#/shop/pen-kits?Mechanism=Bolt%20action">Filter pen kits</a> by mechanism and plating</li><li>Open the <a href="#/p/slimline-twist-pen-kit">Slimline kit</a> and use “Complete the kit”</li><li>Search for <a href="#/search?q=ca%20glue">“ca glue”</a> or a SKU</li><li><a href="#/account">Reorder</a> a past order</li><li>Paste a list into <a href="#/quick-order">Quick order</a></li><li>Change the delivery country in the <a href="#/cart">cart</a></li><li>Run through <a href="#/checkout">checkout</a></li><li>Explore the <a href="#/data-model">data model</a> behind the live store</li></ol></aside>
     </div></div>`;
@@ -933,7 +933,7 @@ function dataModelPage(m, q) {
   title = 'Data model';
   requestAnimationFrame(() => { const el = $('#er-root'); if (el) import('./er.js').then(er => el.isConnected && er.mount(el, q.get('t'))); });
   return `<div class="wrap">${crumbs([['About this prototype', '#/prototype'], ['Data model']])}
-    <div class="page-head"><p class="eyebrow">Proposal · live store</p><h1>Data model</h1><p>How the live store's data fits together: the Airtable tables, and the Stripe, Xero and website objects they sync with. Select a table to trace its links, or follow a link field to the table it points to.</p></div></div>
+    <div class="page-head"><p class="eyebrow">Proposal · live store</p><h1>Data model</h1><p>How the live store's data fits together: its PostgreSQL tables, and the Stripe and Xero objects they sync with. Select a table to trace its links, or follow a link field to the table it points to.</p></div></div>
   <div id="er-root"><p class="wrap muted">Loading the diagram…</p></div>`;
 }
 function notFound() {

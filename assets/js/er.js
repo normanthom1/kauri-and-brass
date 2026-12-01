@@ -1,150 +1,171 @@
 // Interactive ER diagram of the live-store data model, mounted by the #/data-model route.
 // ponytail: the model is copied by hand from docs/data-model.md; change both together.
 
-const GROUPS = { cat: ['Catalogue', '#c08c31'], stock: ['Stock', '#a06d10'], sales: ['Sales', '#2a5a45'], ship: ['Shipping & config', '#7a6650'], site: ['Website', '#4a5d73'], stripe: ['Stripe', '#5b57d1'], xero: ['Xero', '#0e7c86'] };
-const EXT = new Set(['site', 'stripe', 'xero']);
+const GROUPS = { cat: ['Catalogue', '#c08c31'], stock: ['Stock', '#a06d10'], sales: ['Sales', '#2a5a45'], ship: ['Shipping & settings', '#7a6650'], auth: ['Built into Django', '#4a5d73'], stripe: ['Stripe', '#5b57d1'], xero: ['Xero', '#0e7c86'] };
+const EXT = new Set(['stripe', 'xero']);
 
-// Fields: [name, type, flags, note]. Flags: pk primary field · uk unique (enforced in code) · fk link · inv:<table> inverse link ·
-// calc formula/rollup/lookup · fn written only by functions · stripe / xero / site integration · obj external object.
+// Fields: [column, type, flags, note]. Flags: pk primary key · uk unique (database constraint) · fk foreign key ·
+// snap copied at the time of sale · sys written only by the store's code · stripe / xero integration · obj external object.
 const TABLES = [
   { id: 'categories', g: 'cat', name: 'Categories', one: 'category', d: 'The nine shop categories, grouped into Make, Tools and Finish for the menu.', f: [
-    ['Name', 'Single line text', 'pk', '"Pen Kits"'], ['Slug', 'Single line text', 'uk', 'URL segment, e.g. pen-kits. Set once, never changed.'],
-    ['Nav label', 'Single line text', '', 'Optional short name, e.g. "Blanks"'], ['Department', 'Single select', '', 'Make / Tools / Finish'],
-    ['Blurb', 'Long text'], ['Image', 'Attachment', '', 'Category banner'], ['Sort', 'Number'],
-    ['Xero sales account', 'Single line text', 'xero', 'Revenue account code for this category\'s lines, e.g. 200. Splits sales by category in the P&L.'],
-    ['Subcategories', 'Link', 'inv:subcategories', 'Inverse of Subcategories.Category'] ] },
+    ['id', 'bigint', 'pk'], ['name', 'text', '', '"Pen Kits"'], ['slug', 'text', 'uk', 'URL segment, e.g. pen-kits. Set once, never changed.'],
+    ['nav_label', 'text', '', 'Optional short menu name, e.g. "Blanks"'], ['department', 'choice', '', 'make, tools or finish'],
+    ['blurb', 'text'], ['image', 'file', '', 'Category banner'], ['sort', 'integer'],
+    ['xero_sales_account', 'text', 'xero', 'Revenue account code, e.g. 200. Copied onto each order line, so the P&L splits sales by category.'] ] },
   { id: 'subcategories', g: 'cat', name: 'Subcategories', one: 'subcategory', d: 'Groups within a category, e.g. Twist ballpoints.', f: [
-    ['Label', 'Formula', 'pk calc', '{Category name} & " › " & {Name}, because names repeat across categories'], ['Name', 'Single line text', '', '"Twist ballpoints"'],
-    ['Slug', 'Single line text', 'uk', 'Unique within its category, e.g. twist'], ['Category', 'Link', 'fk', 'Exactly one'], ['Sort', 'Number'],
-    ['Products', 'Link', 'inv:products', 'Inverse of Products.Subcategory'] ] },
-  { id: 'products', g: 'cat', name: 'Products', one: 'product', d: 'One row per product page: the copy, the filters, and the part links behind Complete the kit, Spares and Fits these kits.', f: [
-    ['Name', 'Single line text', 'pk', '"Slimline Twist Pen Kit"'], ['Product code', 'Single line text', 'uk', 'e.g. PK-SLM; the prefix of its SKUs'],
-    ['Slug', 'Single line text', 'uk', 'URL /p/<slug>. Set once.'], ['Subcategory', 'Link', 'fk', 'Exactly one; category via lookup'],
-    ['Category', 'Lookup', 'calc', 'From Subcategory'], ['Description', 'Long text'], ['Specs', 'Long text', '', 'One "Label: value" per line'],
-    ['Option name', 'Single select', '', 'Plating / Pack / Grit / Ink / Size …; blank for single-SKU products'],
-    ['Facets ×15', 'Single select', '', 'One field per filter: Mechanism, Tube size, Refill, Fits kit, Drill size, Morse taper, Origin, Material, Type, Viscosity, Steel, Backing, Width, Fixing, Pack'],
-    ['Badge', 'Single select', '', 'Best seller, New, Value pack, Starter …'],
-    ['Needs', 'Link', 'fk', 'Parts needed to make it: bushings, drill, mandrel ("Complete the kit")'],
-    ['Spares', 'Link', 'fk', 'Replacement tubes, refills, mechanisms, clips, inserts'],
-    ['Instructions', 'Attachment', '', 'Assembly PDF. The build copies it, because Airtable file links expire.'], ['Images', 'Attachment', '', 'First image is the main one'],
-    ['Restock eligible', 'Checkbox', '', 'Consumable: offers "Restock every N weeks"'], ['Active', 'Checkbox', '', 'Published on the site'], ['Sort', 'Number', '', 'Featured order'],
-    ['SKUs', 'Link', 'inv:skus', 'Inverse of SKUs.Product'], ['From price', 'Rollup', 'calc', 'MIN(SKUs.Price)'] ] },
-  { id: 'skus', g: 'cat', name: 'SKUs', one: 'SKU', d: 'One row per sellable variant. Price, weight and stock live here; On hand is calculated, never typed in.', f: [
-    ['SKU', 'Single line text', 'pk uk', 'e.g. KB-PK-SLM-CHR. The join key for quick order, stock.csv, Stripe metadata and Xero line text. Never reused.'],
-    ['Product', 'Link', 'fk', 'Exactly one'], ['Option', 'Single line text', '', '"Chrome"; "Standard" for single-SKU products'],
-    ['Price', 'Currency', '', 'NZD incl. GST, absolute'], ['Weight g', 'Number', '', 'Packed shipping weight per unit; cubic weight for big, light items'],
-    ['Unit cost', 'Currency', '', 'Optional, ex GST, for margin and cost of goods'], ['Opening stock', 'Number', '', 'Count as at Opening date'], ['Opening date', 'Date'],
-    ['Adjusted', 'Rollup', 'calc', 'SUM(Stock Adjustments.Qty change), unarchived rows only'], ['Sold', 'Rollup', 'calc', 'SUM(Order Lines.Qty committed), unarchived rows only'],
-    ['On hand', 'Formula', 'calc site', 'Opening stock + Adjusted − Sold. Negative means oversold. Exported to stock.csv.'],
-    ['Backorder', 'Checkbox', '', 'Can be ordered at zero stock'], ['ETA', 'Single line text', '', '"mid-January", shown on backorder'], ['Active', 'Checkbox'],
-    ['Sort', 'Number', '', 'Option order on the product page'], ['Stock Adjustments', 'Link', 'inv:stockadj', 'Inverse'], ['Order Lines', 'Link', 'inv:lines', 'Inverse'],
-    ['Restock Plans', 'Link', 'inv:restock', 'Inverse'] ] },
-  { id: 'stockadj', g: 'stock', name: 'Stock Adjustments', one: 'stock adjustment', d: 'Every stock change that isn\'t a sale: deliveries, stocktakes, damage, returns. The order line is the record of a sale.', f: [
-    ['ID', 'Autonumber', 'pk'], ['SKU', 'Link', 'fk'], ['Qty change', 'Number', '', 'Signed: +24 received, −1 damaged'],
-    ['Reason', 'Single select', '', 'Received, Stocktake correction, Damaged / lost, Returned to stock, Write-off'],
-    ['Reference', 'Single line text', '', 'Supplier invoice, refund ID …'], ['Note', 'Long text'], ['Created', 'Created time'], ['Created by', 'Created by'],
-    ['Archived', 'Checkbox', '', 'Set by the year-end roll-forward'] ] },
-  { id: 'lines', g: 'sales', name: 'Order Lines', one: 'order line', d: 'One row per SKU per order. Committed lines count against stock; quantities shipped and cancelled drive fulfilment.', f: [
-    ['Line', 'Formula', 'pk calc', '{Order number} & " · " & {SKU code}'],
-    ['Line key', 'Single line text', 'fn uk stripe', '<checkout session ID>:<SKU>[:restock]. The upsert key, so a re-delivered webhook can\'t duplicate lines.'],
-    ['Order', 'Link', 'fk'], ['SKU', 'Link', 'fk', 'Drives the stock rollup'], ['SKU code · Description', 'Single line text', '', 'Snapshot'], ['Qty', 'Number'],
-    ['Unit list price', 'Currency', '', 'Snapshot of SKUs.Price'], ['Discount · reason', 'Percent', '', 'Bulk 5+, Bulk 10+, Restock'],
-    ['Unit price', 'Currency', '', 'Charged per unit: incl. GST for NZ, GST-exclusive for exports. The same cents go to Stripe and Xero.'],
-    ['Line total', 'Formula', 'calc', 'Qty × Unit price'], ['Weight g', 'Number', '', 'Snapshot per unit'],
-    ['Sales account', 'Lookup', 'calc', 'SKU → Product → Category → Xero sales account'],
-    ['Committed', 'Checkbox', 'fn', 'Ticked when paid (card) or placed (invoice orders)'],
-    ['Qty committed', 'Formula', 'calc', 'IF(Committed, Qty − Qty cancelled, 0); summed by SKUs.Sold'],
-    ['Qty backordered', 'Number', 'fn', 'Units beyond stock at order time'], ['Qty shipped · cancelled', 'Number', '', 'Shipped at dispatch; cancelled releases stock'],
-    ['Shipments', 'Link', 'inv:shipments', 'Inverse of Shipments.Lines'], ['Restock plan', 'Link', 'fk', 'The line that started a plan, or a reorder from one'],
-    ['Archived', 'Checkbox', '', 'Year-end'] ] },
-  { id: 'restock', g: 'sales', name: 'Restock Plans', one: 'restock plan', d: 'A customer\'s "restock every N weeks" choice. A daily job emails a one-click reorder link with 5% off.', f: [
-    ['Plan', 'Formula', 'pk calc', 'Customer + SKU'], ['Customer', 'Link', 'fk'], ['SKU', 'Link', 'fk', 'Product must be Restock eligible'], ['Qty', 'Number'],
-    ['Every weeks', 'Number', '', '4 / 6 / 8 / 12 / 16'], ['Next due', 'Date', '', 'Last order date + interval'], ['Status', 'Single select', '', 'Active, Paused, Cancelled'],
-    ['Last reminded', 'Date', 'fn'], ['Order Lines', 'Link', 'inv:lines', 'Inverse of Order Lines.Restock plan'] ] },
-  { id: 'orders', g: 'sales', name: 'Orders', one: 'order', d: 'Written only by functions; the owner works them through views. A snapshot of names, prices, weights and address at the time of sale.', f: [
-    ['Order number', 'Formula', 'pk calc', '"KB-" & ({Autonumber} + 10000)'], ['Customer', 'Link', 'fk'],
-    ['Contact snapshot', 'Single line text', '', 'Email, name, company and phone at the time of order'],
-    ['Ship-to address', 'Single line text', '', 'Snapshot: line 1, line 2, suburb, city, postcode'], ['Ship country', 'Link', 'fk'], ['Zone', 'Lookup', 'calc', 'From Ship country'],
-    ['Rural', 'Checkbox', '', 'Rural surcharge applied'], ['Shipping service', 'Link', 'fk'], ['Packed weight g', 'Number', '', 'Snapshot'],
-    ['Freight', 'Currency', '', 'Snapshot of freight charged'], ['Items total', 'Rollup', 'calc', 'SUM(Order Lines.Line total)'], ['Order total', 'Formula', 'calc', 'Items total + Freight'],
-    ['Amount charged', 'Currency', 'fn', 'From Stripe amount_total, or the Xero total for invoice orders'], ['Totals match', 'Formula', 'calc', 'False means a bug'],
-    ['GST', 'Currency', 'fn', 'From the Xero invoice TotalTax, so it always equals the books'], ['Savings', 'Rollup', 'calc', 'Bulk and restock discounts'],
-    ['Payment method', 'Single select', '', 'Card, Apple / Google Pay, Afterpay, Bank transfer'],
-    ['Payment status', 'Single select', '', 'Awaiting payment, Paid, Partially refunded, Refunded, Disputed, Cancelled'],
-    ['Fulfilment status', 'Formula', 'calc', 'Unfulfilled / Partially shipped / Shipped / Cancelled, from line quantities'],
-    ['Qty ordered · shipped · cancelled', 'Rollup', 'calc', 'Feed Fulfilment status'], ['Placed at · Paid at', 'Date (with time)'], ['Customer note · Internal notes', 'Long text'],
-    ['Stripe checkout session ID', 'Single line text', 'fn uk stripe', 'cs_…; the upsert key for card orders'],
-    ['Stripe payment intent ID', 'Single line text', 'fn stripe', 'pi_…; needed for refunds and disputes'],
-    ['Xero invoice ID', 'Single line text', 'fn xero', 'Plus the Xero invoice number'], ['Xero sync', 'Single select', 'fn', 'Pending, Synced, Error; plus error text and synced at'],
-    ['Order Lines', 'Link', 'inv:lines', 'Inverse'], ['Shipments', 'Link', 'inv:shipments', 'Inverse'], ['Refunds', 'Link', 'inv:refunds', 'Inverse'], ['Archived', 'Checkbox', '', 'Year-end'] ] },
+    ['id', 'bigint', 'pk'], ['category_id', 'bigint', 'fk'], ['name', 'text', '', '"Twist ballpoints"'],
+    ['slug', 'text', 'uk', 'Unique within its category, e.g. twist'], ['sort', 'integer'] ] },
+  { id: 'products', g: 'cat', name: 'Products', one: 'product', d: 'One row per product page: the copy, filter values and instructions. Price, weight and stock live on its SKUs.', f: [
+    ['id', 'bigint', 'pk'], ['subcategory_id', 'bigint', 'fk', 'Exactly one; the category comes through it'],
+    ['code', 'text', 'uk', 'e.g. PK-SLM; the prefix of its SKU codes'], ['name', 'text', '', '"Slimline Twist Pen Kit"'],
+    ['slug', 'text', 'uk', 'URL /p/<slug>. Set once.'], ['description', 'text'], ['specs', 'text', '', 'One "Label: value" per line'],
+    ['option_label', 'text', '', 'What its SKUs vary by: Plating, Pack, Grit …; blank for single-SKU products'],
+    ['badge', 'choice', '', 'best seller, new, value pack, starter …'],
+    ['filter_values', 'many-to-many', 'fk', 'Values for the shop filters, through a join table. "Fits kit" isn\'t entered here: it comes from product_links.'],
+    ['instructions_pdf', 'file', '', 'Assembly PDF; also offered on every part linked to the kit'],
+    ['restock_eligible', 'boolean', '', 'Consumable: offers "Restock every N weeks"'], ['active', 'boolean', '', 'Shown on the website'],
+    ['sort', 'integer', '', 'Featured order'], ['created_at · updated_at', 'timestamptz'] ] },
+  { id: 'product_links', g: 'cat', name: 'Product links', one: 'product link', d: 'The part links behind Complete the kit, Spares and Fits these kits. Each link is one row, entered on the kit; the part reads the same row in reverse.', f: [
+    ['id', 'bigint', 'pk'], ['product_id', 'bigint', 'fk', 'The kit'], ['part_id', 'bigint', 'fk', 'The linked part; can\'t be the kit itself'],
+    ['kind', 'choice', 'uk', 'needs (bushings, drill, mandrel) or spares (tubes, refills, mechanisms). Unique with product_id and part_id.'],
+    ['sort', 'integer', '', 'Order shown on the kit'] ] },
+  { id: 'product_images', g: 'cat', name: 'Product images', one: 'product image', d: 'Photos for a product, in order. A photo can belong to one variant, so choosing a plating shows that finish.', f: [
+    ['id', 'bigint', 'pk'], ['product_id', 'bigint', 'fk'], ['sku_id', 'bigint', 'fk', 'Optional: the variant this photo shows'],
+    ['image', 'file', '', 'Resized for the web on upload'], ['alt_text', 'text', '', 'Required, for screen readers and search'], ['sort', 'integer', '', 'The first is the main image'] ] },
+  { id: 'filters', g: 'cat', name: 'Filters', one: 'filter', d: 'The shop filters, e.g. Mechanism, Tube size, Plating. A new one needs no code change.', f: [
+    ['id', 'bigint', 'pk'], ['name', 'text', 'uk', '"Tube size"'], ['sort', 'integer'] ] },
+  { id: 'filter_values', g: 'cat', name: 'Filter values', one: 'filter value', d: 'The values a filter offers, e.g. 7mm, 8mm and 10.5mm for Tube size.', f: [
+    ['id', 'bigint', 'pk'], ['filter_id', 'bigint', 'fk'], ['value', 'text', 'uk', '"7mm"; unique within its filter'], ['sort', 'integer'] ] },
+  { id: 'skus', g: 'cat', name: 'SKUs', one: 'SKU', d: 'One row per sellable variant. Price, weight and stock live here; on_hand changes only with a stock movement.', f: [
+    ['id', 'bigint', 'pk'], ['product_id', 'bigint', 'fk'],
+    ['code', 'text', 'uk', 'e.g. KB-PK-SLM-CHR. The key for quick order, Stripe line metadata and Xero line text. Never reused.'],
+    ['option', 'text', 'uk', '"Chrome"; "Standard" for single-SKU products. Unique with product_id.'], ['price_cents', 'integer', '', 'NZD incl. GST, whole cents; 0 or more'],
+    ['weight_g', 'integer', '', 'Packed weight per unit; cubic weight for big, light items; more than 0'],
+    ['unit_cost_cents', 'integer', '', 'Optional, ex GST, for margins'],
+    ['on_hand', 'integer', 'sys', 'Available to sell. Changed in the same transaction as each stock movement, with the row locked. Negative means oversold.'],
+    ['backorder', 'boolean', '', 'Can be ordered at zero stock'], ['backorder_eta', 'text', '', '"mid-January", shown while on backorder'],
+    ['active', 'boolean'], ['sort', 'integer', '', 'Option order on the product page'] ] },
+  { id: 'stock_movements', g: 'stock', name: 'Stock movements', one: 'stock movement', d: 'The stock ledger: one row for every change, sales included. Rows are never edited or deleted; a mistake is corrected with another row.', f: [
+    ['id', 'bigint', 'pk'], ['sku_id', 'bigint', 'fk'], ['qty_change', 'integer', '', 'Signed and never 0: +24 received, −3 sold'],
+    ['reason', 'choice', '', 'opening, received, sale, cancelled, returned, stocktake, damaged, write_off'],
+    ['balance_after', 'integer', 'sys', 'on_hand after this row, so the ledger reads as a stock card'],
+    ['order_line_id', 'bigint', 'fk', 'Set on sale and cancelled rows'], ['refund_id', 'bigint', 'fk', 'Set on returned rows'],
+    ['reference', 'text', '', 'Supplier invoice number …'], ['note', 'text'], ['created_at', 'timestamptz'],
+    ['created_by_id', 'bigint', 'fk', 'Who recorded it; blank for automatic rows'] ] },
+  { id: 'order_lines', g: 'sales', name: 'Order lines', one: 'order line', d: 'One row per SKU per order: a snapshot of what was sold and the exact cents charged.', f: [
+    ['id', 'bigint', 'pk'], ['order_id', 'bigint', 'fk'], ['line_no', 'integer', 'uk', '1, 2, 3 …; unique within the order'],
+    ['sku_id', 'bigint', 'fk', 'Protected: a SKU with sales can\'t be deleted'], ['sku_code · description', 'text', 'snap', '"Slimline Twist Pen Kit, Chrome"'],
+    ['qty', 'integer', '', 'More than 0'], ['unit_list_price_cents', 'integer', 'snap', 'The SKU price at the time of sale'],
+    ['unit_price_cents', 'integer', 'snap', 'Charged per unit after discounts: incl. GST for NZ, ex GST for exports. The same cents go to Stripe and Xero.'],
+    ['discount_reason', 'text', 'snap', 'bulk 5+, bulk 10+, restock'], ['weight_g', 'integer', 'snap'],
+    ['sales_account_code', 'text', 'snap xero', 'From the category, for the Xero invoice line'],
+    ['committed_at', 'timestamptz', 'sys', 'When stock was taken: a card payment, or an invoice order placed'],
+    ['qty_backordered', 'integer', 'sys', 'Units beyond stock when committed'], ['qty_cancelled', 'integer', '', 'Releases stock with a cancelled movement'],
+    ['restock_plan_id', 'bigint', 'fk', 'The plan this line started, or a reorder from one'] ] },
+  { id: 'shipment_lines', g: 'sales', name: 'Shipment lines', one: 'shipment line', d: 'What went in each parcel, and how many. A line\'s shipped quantity is the sum of its rows here.', f: [
+    ['id', 'bigint', 'pk'], ['shipment_id', 'bigint', 'fk'], ['order_line_id', 'bigint', 'fk', 'Unique with shipment_id'],
+    ['qty', 'integer', '', 'More than 0, and never more than is left to ship'] ] },
+  { id: 'restock_plans', g: 'sales', name: 'Restock plans', one: 'restock plan', d: 'A customer\'s "restock every N weeks" choice. A daily job emails a one-click reorder link with 5% off.', f: [
+    ['id', 'bigint', 'pk'], ['customer_id', 'bigint', 'fk'], ['sku_id', 'bigint', 'fk', 'Unique with customer_id; the product must be restock eligible'],
+    ['qty', 'integer'], ['every_weeks', 'integer', '', '4, 6, 8, 12 or 16'], ['next_due', 'date'], ['status', 'choice', '', 'active, paused or cancelled'],
+    ['last_reminded_at', 'timestamptz', 'sys'] ] },
+  { id: 'orders', g: 'sales', name: 'Orders', one: 'order', d: 'Written by the store. Names, address, tax treatment and totals are copied at the time of sale, so later changes never alter an order.', f: [
+    ['id', 'bigint', 'pk'], ['number', 'bigint', 'uk', 'From a sequence starting at 10001; shown as KB-10001 and used as the Xero invoice number'],
+    ['customer_id', 'bigint', 'fk'], ['email · name · company · phone', 'text', 'snap', 'Contact details at the time of order'],
+    ['ship_line1 … ship_postcode', 'text', 'snap', 'Delivery address'], ['ship_country_code', 'char(2)', 'fk'],
+    ['tax_treatment', 'choice', 'snap', 'gst_15 or zero_rated, from the country\'s zone at sale'], ['shipping_service_id', 'bigint', 'fk'],
+    ['shipping_service_name · rural', 'text', 'snap', 'The service name, and whether the rural surcharge applied'], ['packed_weight_g', 'integer', 'snap'],
+    ['items_cents · freight_cents · total_cents', 'integer', 'snap', 'The totals sent to Stripe. The database checks total = items + freight.'],
+    ['amount_charged_cents', 'integer', 'sys', 'From Stripe, or the Xero total for invoice orders. A mismatch with total_cents is flagged.'],
+    ['gst_cents', 'integer', 'sys xero', 'From the Xero invoice, so it always equals the books'],
+    ['payment_method', 'choice', '', 'card, wallet, afterpay or bank_transfer'],
+    ['payment_status', 'choice', 'sys', 'awaiting, paid, failed or cancelled. Refund state comes from refunds.'],
+    ['disputed_at', 'timestamptz', 'sys stripe', 'Set when Stripe reports a dispute'], ['invoice_due_date', 'date', '', 'Bank-transfer orders'],
+    ['placed_at · paid_at', 'timestamptz'], ['customer_note · internal_note', 'text'],
+    ['stripe_checkout_session_id', 'text', 'uk sys stripe', 'cs_…; makes the payment webhook safe to repeat'],
+    ['stripe_payment_intent_id', 'text', 'sys stripe', 'pi_…; for refunds and disputes'], ['xero_invoice_id', 'uuid', 'sys xero'],
+    ['xero_status · xero_error · xero_synced_at', 'choice', 'sys', 'pending, synced or error, with the error text and time'] ] },
   { id: 'shipments', g: 'sales', name: 'Shipments', one: 'shipment', d: 'One per parcel. An order can have several, for example when backorders follow later.', f: [
-    ['Shipment', 'Autonumber', 'pk'], ['Order', 'Link', 'fk'], ['Lines', 'Link', 'fk', 'What\'s in the box'], ['Carrier', 'Single select', '', 'NZ Couriers, NZ Post …'],
-    ['Tracking number', 'Single line text'], ['Tracking URL', 'Formula', 'calc', 'From carrier + number'], ['Parcel weight g', 'Number', '', 'Actual weight'],
-    ['Courier cost', 'Currency', '', 'Optional, ex GST'], ['Status', 'Single select', '', 'Packed, Dispatched, Delivered'],
-    ['Dispatched at', 'Date (with time)', '', 'Triggers the tracking email'] ] },
-  { id: 'refunds', g: 'sales', name: 'Refunds', one: 'refund', d: 'Faults, damage, wrong items and cancellations only. Card refunds are made in Stripe and arrive by webhook.', f: [
-    ['Refund', 'Autonumber', 'pk'], ['Order', 'Link', 'fk'], ['Stripe refund ID', 'Single line text', 'fn uk stripe', 're_…; the upsert key'], ['Amount', 'Currency'],
-    ['Reason', 'Single select', '', 'Faulty, Damaged in transit, Wrong item, Not supplied / cancelled, Other'], ['Lines', 'Link', 'fk', 'Optional, for reporting'],
-    ['Status', 'Single select', '', 'Pending, Succeeded, Failed'], ['Created at', 'Date (with time)'],
-    ['Xero credit note ID', 'Single line text', 'fn xero', 'Plus sync status and error'] ] },
-  { id: 'customers', g: 'sales', name: 'Customers', one: 'customer', d: 'One row per buyer, keyed by email. Upserted at checkout and mirrored to a Stripe Customer and a Xero Contact.', f: [
-    ['Email', 'Email', 'pk uk', 'Lower-cased; the upsert key'], ['First / last name', 'Single line text'], ['Company / club', 'Single line text'], ['Phone', 'Phone'],
-    ['Type', 'Single select', '', 'Retail, Trade, Club, School'], ['Invoice allowed', 'Checkbox', '', 'May pay by bank transfer on invoice'],
-    ['Terms days', 'Number', '', 'Xero due-date offset for invoice orders'], ['Default address', 'Single line text', '', 'Line 1, line 2, suburb, city, postcode'],
-    ['Country', 'Link', 'fk'], ['Marketing consent', 'Checkbox', '', 'Opt-in at checkout, with consent date'],
-    ['Stripe customer ID', 'Single line text', 'fn stripe', 'cus_…'], ['Xero contact ID', 'Single line text', 'fn xero', 'GUID'], ['Notes', 'Long text'],
-    ['Orders', 'Link', 'inv:orders', 'Inverse'], ['Restock Plans', 'Link', 'inv:restock', 'Inverse'],
-    ['Order count · Lifetime spend · Last order', 'Rollup', 'calc', 'Over paid orders'] ] },
-  { id: 'countries', g: 'ship', name: 'Countries', one: 'country', d: 'Where the store ships, and whether a sale is domestic (15% GST) or export (zero-rated).', f: [
-    ['Code', 'Single line text', 'pk', 'ISO 3166-1 alpha-2, e.g. NZ'], ['Name', 'Single line text'], ['Zone', 'Single select', '', 'NZ / AU / INT'],
-    ['Active', 'Checkbox', '', 'Offered at checkout'] ] },
-  { id: 'services', g: 'ship', name: 'Shipping Services', one: 'shipping service', d: 'Courier services per zone. Freight comes from their weight bands.', f: [
-    ['Name', 'Single line text', 'pk', '"Tracked courier"'], ['Code', 'Single line text', 'uk', 'Stable ID used by the site and orders, e.g. nz-cour'],
-    ['Zone', 'Single select', '', 'NZ / AU / INT'], ['ETA', 'Single line text'], ['Per extra kg', 'Currency', '', 'Per kg (or part) above the top band'],
-    ['Pickup', 'Checkbox', '', 'No freight charge'], ['Active', 'Checkbox'], ['Sort', 'Number'], ['Freight Bands', 'Link', 'inv:bands', 'Inverse'] ] },
-  { id: 'bands', g: 'ship', name: 'Freight Bands', one: 'freight band', d: 'Weight bands per service. Freight is the first band at or above the packed weight, plus per extra kg, plus the rural surcharge.', f: [
-    ['Band', 'Formula', 'pk calc', '{Service name} & " ≤ " & {Max kg} & " kg"'], ['Service', 'Link', 'fk'], ['Max kg', 'Number', '', 'Upper bound, inclusive'],
-    ['Price', 'Currency', '', 'NZD; incl. GST for NZ services'] ] },
-  { id: 'settings', g: 'ship', name: 'Settings', one: 'setting', d: 'Key/value config the owner can change without a deploy: bulk tiers, restock discount, low-stock threshold, packing allowance, rural surcharge, Xero codes.', f: [
-    ['Key', 'Single line text', 'pk', 'e.g. bulk_tier_1_min'], ['Value', 'Single line text', 'xero', 'Parsed by code. The xero_* keys hold account codes and tax types.'], ['Notes', 'Long text'] ] },
-  { id: 'site', g: 'site', name: 'Website', one: 'website', d: 'The static store. Catalogue and stock are generated from Airtable at deploy time; serverless functions handle checkout and webhooks.', f: [
-    ['Catalogue JSON', 'build', 'obj', 'Built from Categories, Subcategories, Products, SKUs, Countries, Shipping Services, Freight Bands and Settings. Images and PDFs are downloaded, because Airtable file links expire.'],
-    ['stock.csv', 'CSV', 'obj', 'SKU, On hand, Backorder, ETA via scripts/airtable-stock.mjs. A missing or unknown SKU fails the deploy.'] ] },
-  { id: 'stripe', g: 'stripe', name: 'Stripe', one: 'Stripe object', d: 'Payments. Checkout Sessions are built server-side from live Airtable prices; webhooks write orders and refunds back.', f: [
-    ['Customer', 'cus_…', 'obj', 'Created by Checkout (customer_creation: always). The ID is saved on Customers.'],
-    ['Checkout Session', 'cs_…', 'obj', 'Line items carry SKU metadata and one fixed shipping rate. Its ID is the upsert key for Orders and Order Lines.'],
-    ['PaymentIntent', 'pi_…', 'obj', 'The payment. Its metadata gets the order number; used for refunds and disputes.'],
-    ['Refund', 're_…', 'obj', 'Made in the Stripe dashboard; the webhook upserts Refunds.'],
-    ['Payouts & fees', 'po_…', 'obj', 'Not synced by code: arrives in Xero through the Stripe bank feed.'] ] },
+    ['id', 'bigint', 'pk'], ['order_id', 'bigint', 'fk'], ['carrier', 'choice', '', 'nz_couriers, nz_post …'],
+    ['tracking_number', 'text', '', 'The tracking link is built from carrier and number'], ['parcel_weight_g', 'integer', '', 'Actual weight'],
+    ['courier_cost_cents', 'integer', '', 'Optional, ex GST'], ['status', 'choice', '', 'packed, dispatched or delivered'],
+    ['dispatched_at', 'timestamptz', '', 'Sends the tracking email'] ] },
+  { id: 'refunds', g: 'sales', name: 'Refunds', one: 'refund', d: 'Money returned, for faults, damage, wrong items and cancellations only. Card refunds are made in Stripe and arrive by webhook. Goods back on the shelf are a separate stock movement.', f: [
+    ['id', 'bigint', 'pk'], ['order_id', 'bigint', 'fk'], ['amount_cents', 'integer', '', 'More than 0; an order\'s refunds can\'t exceed the amount charged'],
+    ['reason', 'choice', '', 'faulty, damaged_in_transit, wrong_item, not_supplied or other'], ['status', 'choice', 'sys', 'pending, succeeded or failed'],
+    ['created_at', 'timestamptz'], ['stripe_refund_id', 'text', 'uk sys stripe', 're_…; blank for bank-transfer refunds'],
+    ['xero_credit_note_id', 'uuid', 'sys xero', 'Plus sync status and error'] ] },
+  { id: 'users', g: 'auth', name: 'Users', one: 'user', d: 'Django\'s built-in accounts: your admin login, helpers\' logins with limited permissions, and customers\' logins for My Workshop.', f: [
+    ['id', 'bigint', 'pk'], ['email · password', 'text', '', 'The password is stored as a secure hash'], ['is_staff', 'boolean', '', 'Can use the admin'],
+    ['groups · permissions', 'many-to-many', '', 'What each staff member may change'], ['last_login', 'timestamptz'] ] },
+  { id: 'customers', g: 'sales', name: 'Customers', one: 'customer', d: 'One row per buyer, with or without a login. Mirrored to a Stripe Customer and a Xero Contact.', f: [
+    ['id', 'bigint', 'pk'], ['email', 'text', 'uk', 'Unique, ignoring case'], ['user_id', 'bigint', 'fk', 'Set when they create a login'],
+    ['first_name · last_name · company · phone', 'text'], ['type', 'choice', '', 'retail, trade, club or school'],
+    ['invoice_allowed · terms_days', 'boolean', '', 'May pay by bank transfer on invoice; terms override the default'],
+    ['address_line1 … postcode', 'text', '', 'Default address, prefills checkout'], ['country_code', 'char(2)', 'fk'],
+    ['marketing_consent_at', 'timestamptz', '', 'When they opted in; blank means no consent'],
+    ['stripe_customer_id', 'text', 'uk sys stripe', 'cus_…'], ['xero_contact_id', 'uuid', 'uk sys xero'], ['notes', 'text'], ['created_at', 'timestamptz'] ] },
+  { id: 'countries', g: 'ship', name: 'Countries', one: 'country', d: 'Where the store ships, and whether a sale is domestic (15% GST) or an export (zero-rated).', f: [
+    ['code', 'char(2)', 'pk', 'ISO 3166-1, e.g. NZ'], ['name', 'text'], ['zone', 'choice', '', 'nz, au or intl'], ['active', 'boolean', '', 'Offered at checkout'] ] },
+  { id: 'shipping_services', g: 'ship', name: 'Shipping services', one: 'shipping service', d: 'Courier services per zone. Freight comes from their weight bands; pickup has none.', f: [
+    ['id', 'bigint', 'pk'], ['code', 'text', 'uk', 'Stable ID used by the site and orders, e.g. nz-courier'], ['name', 'text', '', '"Tracked courier"'],
+    ['zone', 'choice', '', 'nz, au or intl'], ['eta_text', 'text', '', '"Overnight to most addresses"'],
+    ['per_extra_kg_cents', 'integer', '', 'Per kg (or part) above the top band'], ['pickup', 'boolean', '', 'No freight charge'], ['active · sort', 'boolean'] ] },
+  { id: 'freight_bands', g: 'ship', name: 'Freight bands', one: 'freight band', d: 'Weight bands per service. Freight is the first band at or above the packed weight, plus per extra kg above the top band, plus the rural surcharge.', f: [
+    ['id', 'bigint', 'pk'], ['service_id', 'bigint', 'fk'], ['max_weight_g', 'integer', 'uk', 'Upper bound in grams, inclusive; unique per service'],
+    ['price_cents', 'integer', '', 'Incl. GST for NZ services'] ] },
+  { id: 'store_settings', g: 'ship', name: 'Store settings', one: 'store settings row', d: 'A single row of typed, checked settings the owner changes in the admin.', f: [
+    ['id', 'integer', 'pk', 'Always 1'], ['packing_allowance_g', 'integer', '', 'Added to every parcel, e.g. 150'], ['rural_surcharge_cents', 'integer'],
+    ['low_stock_threshold', 'integer', '', '"Only N left" and the low-stock list'], ['restock_discount_pct', 'numeric(5,2)', '', 'e.g. 5.00'],
+    ['default_terms_days', 'integer', '', 'Invoice terms for trade orders'],
+    ['xero_freight_account · xero_clearing_account', 'text', 'xero', 'Account codes'],
+    ['xero_tax_domestic · xero_tax_export', 'text', 'xero', 'OUTPUT2 and ZERORATED, to confirm with the accountant'] ] },
+  { id: 'bulk_tiers', g: 'ship', name: 'Bulk tiers', one: 'bulk tier', d: 'Automatic quantity discounts, counted per product across its variants.', f: [
+    ['id', 'bigint', 'pk'], ['min_qty', 'integer', 'uk', 'e.g. 5 and 10'], ['discount_pct', 'numeric(5,2)', '', 'e.g. 8.00 and 15.00'] ] },
+  { id: 'stripe', g: 'stripe', name: 'Stripe', one: 'Stripe object', d: 'Payments. Checkout Sessions are built by the store from database prices; webhooks write orders, refunds and disputes back.', f: [
+    ['Customer', 'cus_…', 'obj', 'Created by Checkout; the ID is saved on customers'],
+    ['Checkout Session', 'cs_…', 'obj', 'Line items carry the SKU code, plus one fixed shipping rate. Its ID makes order creation safe to repeat.'],
+    ['PaymentIntent', 'pi_…', 'obj', 'The payment; its metadata gets the order number'],
+    ['Refund', 're_…', 'obj', 'Made in the Stripe dashboard; the webhook records it'],
+    ['Dispute', 'dp_…', 'obj', 'Sets orders.disputed_at and alerts the owner'],
+    ['Payouts & fees', 'po_…', 'obj', 'Not synced by code: reaches Xero through the Stripe bank feed'] ] },
   { id: 'xero', g: 'xero', name: 'Xero', one: 'Xero object', d: 'Accounting. One invoice per order, payments into a Stripe clearing account, credit notes for refunds. Fees and payouts arrive through the Stripe bank feed.', f: [
     ['Contact', 'ContactID', 'obj', 'Found by email or created. Contact names must be unique in Xero.'],
-    ['Invoice', 'ACCREC', 'obj', 'One per order; number = order number; Inclusive amounts; AUTHORISED. Lines use category account codes; freight has its own line.'],
-    ['Payment', 'Payment', 'obj', 'Card orders: the full amount into the Stripe clearing account, reference = PaymentIntent ID.'],
-    ['Credit note', 'ACCRECCREDIT', 'obj', 'One per refund, allocated to the invoice.'],
-    ['Accounts & tax rates', 'Codes', 'obj', 'Sales account per category; freight and clearing accounts and tax types (OUTPUT2 / ZERORATED) from Settings.'],
-    ['Stripe clearing account', 'Bank feed', 'obj', 'Charges match the payments above, a bank rule codes the fees, payouts transfer to the main bank account.'] ] },
+    ['Invoice', 'ACCREC', 'obj', 'One per order; number = order number; GST-inclusive lines coded by category; freight on its own line'],
+    ['Payment', 'Payment', 'obj', 'Card orders: the full amount into the Stripe clearing account'],
+    ['Credit note', 'ACCRECCREDIT', 'obj', 'One per refund, allocated to the invoice'],
+    ['Accounts & tax rates', 'Codes', 'obj', 'Sales account per category; freight and clearing accounts and tax types from store settings'],
+    ['Stripe clearing account', 'Bank feed', 'obj', 'Charges match the payments above, a bank rule codes the fees, payouts transfer to the main bank account'] ] },
 ];
 const BY = Object.fromEntries(TABLES.map(t => [t.id, t]));
 // Columns, left to right, ordered to keep connectors short.
-const COLS = [['categories', 'subcategories', 'products'], ['site', 'skus', 'stockadj'], ['lines', 'restock'], ['orders', 'shipments', 'refunds'], ['customers', 'stripe', 'xero'], ['countries', 'services', 'bands', 'settings']];
+const COLS = [['categories', 'subcategories', 'filters', 'filter_values'], ['products', 'product_links', 'product_images'], ['skus', 'stock_movements'],
+  ['order_lines', 'shipment_lines', 'restock_plans'], ['orders', 'shipments', 'refunds', 'users'], ['customers', 'stripe', 'xero'],
+  ['countries', 'shipping_services', 'freight_bands', 'store_settings', 'bulk_tiers']];
 
 // [from table, from field (null = whole table), to table, to field (null = its header), from end, to end].
 // An end is how many rows of that table relate to one row of the other: 1 exactly one · 01 zero or one · n zero or more · 1n one or more.
 const EDGES = [
-  ['subcategories', 'Category', 'categories', null, 'n', '1'], ['products', 'Subcategory', 'subcategories', null, 'n', '1'],
-  ['products', 'Needs', 'products', null, 'n', 'n'], ['products', 'Spares', 'products', null, 'n', 'n'],
-  ['skus', 'Product', 'products', null, '1n', '1'], ['stockadj', 'SKU', 'skus', null, 'n', '1'],
-  ['lines', 'SKU', 'skus', null, 'n', '1'], ['lines', 'Order', 'orders', null, '1n', '1'], ['lines', 'Restock plan', 'restock', null, '1n', '01'],
-  ['restock', 'Customer', 'customers', null, 'n', '1'], ['restock', 'SKU', 'skus', null, 'n', '1'],
-  ['orders', 'Customer', 'customers', null, 'n', '1'], ['orders', 'Ship country', 'countries', null, 'n', '1'], ['orders', 'Shipping service', 'services', null, 'n', '1'],
-  ['customers', 'Country', 'countries', null, 'n', '01'], ['shipments', 'Order', 'orders', null, 'n', '1'], ['shipments', 'Lines', 'lines', null, 'n', '1n'],
-  ['refunds', 'Order', 'orders', null, 'n', '1'], ['refunds', 'Lines', 'lines', null, 'n', 'n'], ['bands', 'Service', 'services', null, '1n', '1'],
-  ['products', null, 'site', 'Catalogue JSON', 'n', '1'], ['skus', 'On hand', 'site', 'stock.csv', 'n', '1'],
-  ['customers', 'Stripe customer ID', 'stripe', 'Customer', '01', '01'], ['orders', 'Stripe checkout session ID', 'stripe', 'Checkout Session', '01', '01'],
-  ['orders', 'Stripe payment intent ID', 'stripe', 'PaymentIntent', '01', '01'], ['lines', 'Line key', 'stripe', 'Checkout Session', 'n', '1'],
-  ['refunds', 'Stripe refund ID', 'stripe', 'Refund', '01', '01'], ['customers', 'Xero contact ID', 'xero', 'Contact', '01', '1'],
-  ['orders', 'Xero invoice ID', 'xero', 'Invoice', '01', '1'], ['refunds', 'Xero credit note ID', 'xero', 'Credit note', '01', '1'],
-  ['categories', 'Xero sales account', 'xero', 'Accounts & tax rates', 'n', '1'], ['settings', 'Value', 'xero', 'Accounts & tax rates', 'n', '1'],
+  ['subcategories', 'category_id', 'categories', null, 'n', '1'], ['products', 'subcategory_id', 'subcategories', null, 'n', '1'],
+  ['product_links', 'product_id', 'products', null, 'n', '1'], ['product_links', 'part_id', 'products', null, 'n', '1'],
+  ['product_images', 'product_id', 'products', null, 'n', '1'], ['product_images', 'sku_id', 'skus', null, 'n', '01'],
+  ['products', 'filter_values', 'filter_values', null, 'n', 'n'], ['filter_values', 'filter_id', 'filters', null, '1n', '1'],
+  ['skus', 'product_id', 'products', null, '1n', '1'], ['stock_movements', 'sku_id', 'skus', null, 'n', '1'],
+  ['stock_movements', 'order_line_id', 'order_lines', null, 'n', '01'], ['stock_movements', 'refund_id', 'refunds', null, 'n', '01'],
+  ['stock_movements', 'created_by_id', 'users', null, 'n', '01'], ['freight_bands', 'service_id', 'shipping_services', null, 'n', '1'],
+  ['customers', 'user_id', 'users', null, '01', '01'], ['customers', 'country_code', 'countries', null, 'n', '01'],
+  ['orders', 'customer_id', 'customers', null, 'n', '1'], ['orders', 'ship_country_code', 'countries', null, 'n', '1'],
+  ['orders', 'shipping_service_id', 'shipping_services', null, 'n', '1'], ['order_lines', 'order_id', 'orders', null, '1n', '1'],
+  ['order_lines', 'sku_id', 'skus', null, 'n', '1'], ['order_lines', 'restock_plan_id', 'restock_plans', null, '1n', '01'],
+  ['shipments', 'order_id', 'orders', null, 'n', '1'], ['shipment_lines', 'shipment_id', 'shipments', null, '1n', '1'],
+  ['shipment_lines', 'order_line_id', 'order_lines', null, 'n', '1'], ['refunds', 'order_id', 'orders', null, 'n', '1'],
+  ['restock_plans', 'customer_id', 'customers', null, 'n', '1'], ['restock_plans', 'sku_id', 'skus', null, 'n', '1'],
+  ['customers', 'stripe_customer_id', 'stripe', 'Customer', '01', '01'], ['orders', 'stripe_checkout_session_id', 'stripe', 'Checkout Session', '01', '01'],
+  ['orders', 'stripe_payment_intent_id', 'stripe', 'PaymentIntent', '01', '01'], ['orders', 'disputed_at', 'stripe', 'Dispute', '01', '01'],
+  ['refunds', 'stripe_refund_id', 'stripe', 'Refund', '01', '01'], ['customers', 'xero_contact_id', 'xero', 'Contact', '01', '1'],
+  ['orders', 'xero_invoice_id', 'xero', 'Invoice', '01', '1'], ['refunds', 'xero_credit_note_id', 'xero', 'Credit note', '01', '1'],
+  ['categories', 'xero_sales_account', 'xero', 'Accounts & tax rates', 'n', '1'],
+  ['store_settings', 'xero_freight_account · xero_clearing_account', 'xero', 'Accounts & tax rates', '01', '1'],
   ['stripe', 'PaymentIntent', 'xero', 'Payment', '1', '01'], ['stripe', 'Payouts & fees', 'xero', 'Stripe clearing account', 'n', '1'],
 ].map(([from, ff, to, tf, fe, te]) => {
   const idx = (t, n) => { if (n == null) return null; const i = BY[t].f.findIndex(r => r[0] === n); if (i < 0) throw new Error(`ER model: ${t}.${n} not found`); return i; };
@@ -152,9 +173,9 @@ const EDGES = [
   return { from, ff, to, tf, fe, te, fi: idx(from, ff), ti: idx(to, tf), ext, c: ext ? GROUPS[EXT.has(BY[to].g) ? BY[to].g : BY[from].g][1] : '' };
 });
 
-const KEY = new Set(['pk', 'uk', 'fk', 'stripe', 'xero', 'site', 'obj']); // fields shown on a collapsed card
-const BADGE = { pk: ['PK', 'Primary field'], uk: ['UQ', 'Unique, enforced in code'], fk: ['FK', 'Links to another table'], calc: ['ƒ', 'Calculated: formula, rollup or lookup'], fn: ['fn', 'Written only by functions'], stripe: ['S', 'Stripe ID or mapping'], xero: ['X', 'Xero ID or mapping'], site: ['W', 'Published to the website'] };
-const SHORT = { 'Single line text': 'text', 'Long text': 'long text', 'Single select': 'select', 'Date (with time)': 'date-time', 'Created time': 'created', 'Created by': 'creator', Autonumber: 'auto #', Attachment: 'file' };
+const KEY = new Set(['pk', 'uk', 'fk', 'stripe', 'xero', 'obj']); // fields shown on a collapsed card
+const BADGE = { pk: ['PK', 'Primary key'], uk: ['UQ', 'Unique, enforced by the database'], fk: ['FK', 'Foreign key: links to another table'], snap: ['SN', 'Snapshot: copied at the time of sale, never updated'], sys: ['sys', 'Written only by the store\'s code; read-only in the admin'], stripe: ['S', 'Stripe ID or mapping'], xero: ['X', 'Xero ID or mapping'] };
+const SHORT = { timestamptz: 'timestamp', 'numeric(5,2)': 'numeric' };
 const PHRASE = { 1: 'exactly one', '01': 'zero or one', n: 'zero or more', '1n': 'one or more' };
 // Crow's-foot ends, drawn in local space: the card edge is x=0 and the line runs out along +x.
 const END = { 1: 'M7 -6V6M11 -6V6', '01': 'M7 -6V6', n: 'M0 -6L11 0M0 6L11 0', '1n': 'M0 -6L11 0M0 6L11 0M14 -6V6' };
@@ -166,7 +187,7 @@ const glyph = (kind, x, y, s) => `<g transform="translate(${x} ${y}) scale(${s} 
 const endIcon = kind => `<svg class="er-end" viewBox="-2 -9 46 18" width="46" height="18" aria-hidden="true"><g class="er-e"><path d="M0 0H42"/>${glyph(kind, 42, 0, -1)}</g></svg>`;
 const badges = fl => fl.filter(f => BADGE[f]).map(f => `<b class="er-b er-b-${f}" title="${BADGE[f][1]}">${BADGE[f][0]}</b>`).join('');
 const linkOf = (t, i) => EDGES.find(e => !e.ext && e.from === t && e.fi === i)?.to;
-const typeLabel = (t, i) => { const [, type, fl] = t.f[i], to = linkOf(t.id, i), inv = flagsOf(fl).find(f => f.startsWith('inv:'))?.slice(4); return to ? `→ ${BY[to].name}` : inv ? `← ${BY[inv].name}` : SHORT[type] || type.toLowerCase(); };
+const typeLabel = (t, i) => { const to = linkOf(t.id, i), type = t.f[i][1]; return to ? `→ ${BY[to].name}` : SHORT[type] || type; };
 const linksOf = id => { const ids = new Set([id]), es = new Set(); EDGES.forEach((e, i) => { if (e.from === id || e.to === id) { ids.add(e.from); ids.add(e.to); es.add(i); } }); return [ids, es]; };
 
 function cardHtml(t) {
@@ -189,10 +210,10 @@ function cardHtml(t) {
 function overview() {
   const groups = Object.entries(GROUPS).map(([g, [name, col]]) => ({ name, col, ts: TABLES.filter(t => t.g === g) }));
   return `<p class="kicker">Live store</p><h2 class="er-ph">Data model</h2>
-    <p>${TABLES.filter(t => !EXT.has(t.g)).length} Airtable tables, and the Stripe, Xero and website objects they sync with. Select a table to trace its links. Links on a card jump to the table they point to.</p>
+    <p>${TABLES.filter(t => !EXT.has(t.g)).length} PostgreSQL tables, one of them Django's built-in users, and the Stripe and Xero objects they sync with. Select a table to trace its links. Links on a card jump to the table they point to.</p>
     <h3 class="er-sh">How to read it</h3>
     <ul class="er-legend">${Object.keys(PHRASE).map(k => `<li>${endIcon(k)}<span>${PHRASE[k]}</span></li>`).join('')}
-      <li><svg class="er-end" viewBox="0 -9 46 18" width="46" height="18" aria-hidden="true"><path d="M0 0H44" stroke="#5b57d1" stroke-width="1.6" stroke-dasharray="5 4"/></svg><span>sync with Stripe, Xero or the website</span></li></ul>
+      <li><svg class="er-end" viewBox="0 -9 46 18" width="46" height="18" aria-hidden="true"><path d="M0 0H44" stroke="#5b57d1" stroke-width="1.6" stroke-dasharray="5 4"/></svg><span>sync with Stripe or Xero</span></li></ul>
     <p class="er-small">An end describes the table it touches: how many of its rows relate to one row at the other end.</p>
     <ul class="er-legend er-badges">${Object.entries(BADGE).map(([k, [b, t]]) => `<li><b class="er-b er-b-${k}">${b}</b><span>${t}</span></li>`).join('')}</ul>
     <h3 class="er-sh">Tables</h3>
@@ -209,12 +230,12 @@ function detail(id) {
     const via = e.ff ? `${BY[e.from].name}.${e.ff}` : `${BY[e.from].name} (whole table)`;
     return `<li><button type="button" data-go="${other}">${endIcon(mult)}<span><strong>${esc(BY[other].name)}${EXT.has(BY[other].g) && otherRow ? ` · ${esc(otherRow)}` : ''}</strong><small>${PHRASE[mult]} per ${esc(per || t.one)} · ${esc(via)}</small></span></button></li>`;
   }).join('');
-  return `<p class="kicker">${esc(GROUPS[t.g][0])}${ext ? ' · external' : ' · Airtable table'}</p><h2 class="er-ph">${esc(t.name)}</h2><p>${esc(t.d)}</p>
+  return `<p class="kicker">${esc(GROUPS[t.g][0])}${ext ? ' · external' : ' · PostgreSQL table'}</p><h2 class="er-ph">${esc(t.name)}</h2><p>${esc(t.d)}</p>
     <button type="button" class="er-back" data-sel="">← All tables</button>
     <h3 class="er-sh">Links (${EDGES.filter(e => e.from === id || e.to === id).length})</h3><ul class="er-links">${links}</ul>
     <h3 class="er-sh">${ext ? 'Objects' : 'Fields'} (${t.f.length})</h3>
     <table class="er-ftab"><tbody>${t.f.map(([n, type, fl, note], i) => {
-      const lt = typeLabel(t, i), shown = !ext && /^[→←]/.test(lt) ? 'Link ' + lt : type;
+      const lt = typeLabel(t, i), shown = !ext && lt.startsWith('→') ? `${type} ${lt}` : type;
       return `<tr><th scope="row">${badges(flagsOf(fl))}<span>${esc(n)}</span></th><td>${esc(shown)}${note ? `<small>${esc(note)}</small>` : ''}</td></tr>`;
     }).join('')}</tbody></table>`;
 }
@@ -231,7 +252,7 @@ export function mount(root, initial) {
         <div class="er-tools">
           <label class="er-search"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">Find a table or field</span><input type="search" placeholder="Find a table or field" data-er-q></label>
           <button type="button" class="chip er-tog" aria-pressed="false" data-er-all>All fields</button>
-          <button type="button" class="chip er-tog on" aria-pressed="true" data-er-ext>Stripe, Xero &amp; website</button>
+          <button type="button" class="chip er-tog on" aria-pressed="true" data-er-ext>Stripe &amp; Xero</button>
           <div class="seg er-zoom" role="group" aria-label="Zoom"><button type="button" data-er-z="-1" aria-label="Zoom out">−</button><output data-er-zl aria-live="off">100%</output><button type="button" data-er-z="1" aria-label="Zoom in">+</button><button type="button" data-er-fit aria-label="Fit the whole diagram">Fit</button></div>
         </div>
         <div class="er-vp" tabindex="0" role="region" aria-label="Data model diagram. Drag to pan; Control or Command plus scroll, or pinch, to zoom. Every table and link is also listed in the panel.">

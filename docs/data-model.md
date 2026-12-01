@@ -1,53 +1,53 @@
 # Kauri & Brass: data model
 
-The data model for the live store, with Stripe, Airtable and Xero integrated. An interactive diagram of it is on the site at `#/data-model` (`assets/js/er.js`); update both when the model changes. Decisions it is built on:
+The live store's PostgreSQL schema, defined as Django models. An interactive diagram of it is on the site at `#/data-model` (`assets/js/er.js`). The diagram is copied by hand from this document, so change both together.
 
-| Decision | Choice |
+21 store tables plus Django's built-in users, in five groups:
+
+| Group | Tables |
 |---|---|
-| System of record | **Airtable** (the client's existing base). Serverless functions handle Stripe and Xero. |
-| Payments | **Stripe Checkout**: cards, Apple/Google Pay, Afterpay. Bank transfer on invoice for trade customers. |
-| Accounting | **One Xero invoice per order.** Card payments are applied to a Stripe clearing account. Fees and payouts arrive through Xero's Stripe bank feed. |
-| Stock | **Airtable owns the count.** Xero items stay untracked. |
-| Restock | **Reminder emails** with a 5% reorder discount, not auto-charging subscriptions. |
+| Catalogue | categories, subcategories, products, product_links, product_images, filters, filter_values, skus |
+| Stock | stock_movements |
+| Shipping and settings | countries, shipping_services, freight_bands, store_settings, bulk_tiers |
+| Sales | customers, orders, order_lines, shipments, shipment_lines, refunds, restock_plans |
+| Built into Django | users (plus groups, permissions, admin history and content pages, which need no design) |
 
-## 1. Who writes what
+## 1. Design rules
+
+1. **Units are fixed.** Money is integer cents (`*_cents`, NZD), weight is integer grams (`*_g`), percentages are `numeric(5,2)`, and times are `timestamptz` stored in UTC and shown in Pacific/Auckland. Business dates (invoice date, dispatch day, restock due) use NZ time.
+2. **Surrogate keys, unique natural keys.** Every table has a `bigint` identity primary key, except `countries` (keyed by ISO code). Natural keys (SKU codes, slugs, order numbers, Stripe IDs) are unique constraints, never primary keys, so a mistake in one can be corrected without rewriting links.
+3. **The database enforces integrity.** Foreign keys, unique constraints and check constraints, not application code alone. Sales rows point at catalogue rows with `PROTECT`, so a SKU with sales can't be deleted, only made inactive. Rows a parent owns outright (images, links, freight bands, filter values, shipment lines) cascade.
+4. **Stock is a ledger.** `stock_movements` is append-only. `skus.on_hand` is a cached balance, changed only inside the transaction that inserts a movement, with the SKU row locked (section 5).
+5. **Orders are snapshots.** An order copies the names, address, tax treatment, prices, weights and account codes at the moment of sale. Nothing on an order looks up a live price.
+6. **Store a fact once; derive the rest.** Shipped quantities, fulfilment status, refund state, "from" prices and customer totals are calculated when read (section 6). The exception is the order's totals, which are a deliberate snapshot of what was sent to Stripe.
+7. **External IDs sit on the record they mirror,** one column each, named `stripe_<object>_id` or `xero_<object>_id`, unique where the mapping is one-to-one.
+8. **Choices are checked text.** Status and type columns are `text` limited to a fixed list (Django `choices` plus a check constraint), so values stay clean in reports.
+9. **Who changed what is recorded** by the admin's history on every record, and by `created_by_id` on stock movements.
+
+## 2. Who writes what
 
 ```mermaid
 flowchart LR
-  Owner(["Owner"]) -->|"catalogue, stock adjustments, dispatch"| AT[("Airtable")]
-  AT -->|"build: catalogue JSON + stock.csv"| Site["Static site"]
-  Site -->|"cart"| Fn["Serverless functions"]
-  Fn -->|"live prices + stock check"| AT
-  Fn -->|"Checkout Session"| Stripe
-  Stripe -->|"webhooks: paid, refunded, disputed"| Fn
-  Fn -->|"customers, orders, lines, refunds"| AT
-  Fn -->|"contacts, invoices, payments, credit notes"| Xero
-  Xero -->|"webhook: bank-transfer invoice paid"| Fn
+  Owner(["Owner"]) -->|"admin: catalogue, stock, dispatch, settings"| App["Django app"]
+  Cust(["Customer"]) -->|"shop, cart, account"| App
+  App <--> DB[("PostgreSQL")]
+  App -->|"Checkout Session"| Stripe
+  Stripe -->|"webhooks: paid, refunded, disputed"| App
+  Jobs["Scheduled jobs"] <--> DB
+  Jobs <-->|"contacts, invoices, payments, credit notes; paid check"| Xero
   Stripe -->|"bank feed: charges, fees, payouts"| Xero
 ```
 
-| Data | Owned (written) by | Copied to |
+| Data | Written by | Copied to |
 |---|---|---|
-| Catalogue, prices, weights, part links | Airtable, by the owner | Site build; Stripe line items and Xero lines as snapshots |
-| Stock on hand | Airtable, as a formula (never typed in) | `assets/stock.csv` for the site |
-| Customers | Airtable, upserted by checkout and editable by the owner | Stripe Customer, Xero Contact |
-| Orders and lines | Airtable, written by functions only | Stripe (payment only), Xero invoice |
-| Payment state | Stripe for card orders, Xero for bank-transfer orders | `Orders.Payment status` |
-| Shipments | Airtable, by the owner or a label tool | Customer emails |
+| Catalogue, prices, weights, part links, photos, settings | The owner, in the admin | Stripe line items and Xero lines, as snapshots |
+| Stock movements | The owner (deliveries, stocktakes, damage, returns) and the store (sales, cancellations) | `skus.on_hand` |
+| Customers | The store at checkout; the owner edits type, terms and notes | Stripe Customer, Xero Contact |
+| Orders and order lines | The store only | Stripe (payment only), Xero invoice |
+| Payment state | Stripe webhooks for card orders; the Xero check for bank-transfer orders | `orders.payment_status` |
+| Shipments and shipment lines | The owner, or a label tool | Tracking email |
+| Refunds | Stripe webhooks | Xero credit note |
 | GST, fees, payouts, bank, cost of goods | Xero | none |
-
-GitHub Pages can't run functions, so the store moves to a host that serves static files plus functions (Cloudflare Pages, Netlify or Vercel). The site itself stays front-end only.
-
-## 2. Conventions
-
-- **Names are for the owner; code uses field IDs.** Functions read and write with Airtable field IDs (`returnFieldsByFieldId=true`), so the owner can rename a field without breaking an integration.
-- **Airtable enforces no unique keys.** Every key marked *unique* below is protected in code: webhook writes use upsert (`performUpsert.fieldsToMergeOn`) on that field, and the build fails on duplicates (as `npm test` already does for SKUs).
-- **Orders are snapshots.** An order copies names, prices, weights and the address at the moment of sale. Nothing on an order looks up a live price.
-- **Money:** Airtable currency fields in NZD with 2 decimal places. Code works in integer cents. Unit prices are rounded once, per unit, and the **same cents go to Stripe and to Xero**, so the Stripe charge and the Xero invoice total always match.
-- **GST:** NZ prices include 15% GST. For export orders the unit price is the GST-exclusive amount (price × 20/23, rounded per unit) and the line is zero-rated.
-- **External IDs** sit on the record they mirror, one field each, named `<System> <object> ID`.
-- **Computed fields** (formula, rollup, lookup) are never written by code. **Function-owned fields** are marked *fn* and should be hidden from the owner's views or locked.
-- **Times** are stored in UTC and shown in Pacific/Auckland. Business dates (invoice date, dispatch day) use NZ time.
 
 ## 3. Entity relationships
 
@@ -56,406 +56,465 @@ erDiagram
   CATEGORIES ||--o{ SUBCATEGORIES : contains
   SUBCATEGORIES ||--o{ PRODUCTS : groups
   PRODUCTS ||--|{ SKUS : "sold as"
-  PRODUCTS }o--o{ PRODUCTS : "needs / spares"
-  SKUS ||--o{ STOCK_ADJUSTMENTS : "adjusted by"
-  SKUS ||--o{ ORDER_LINES : "sold on"
+  PRODUCTS ||--o{ PRODUCT_IMAGES : shows
+  SKUS |o--o{ PRODUCT_IMAGES : "pictured in"
+  PRODUCTS ||--o{ PRODUCT_LINKS : "kit of"
+  PRODUCTS ||--o{ PRODUCT_LINKS : "part in"
+  FILTERS ||--|{ FILTER_VALUES : offers
+  PRODUCTS }o--o{ FILTER_VALUES : "tagged with"
+  SKUS ||--o{ STOCK_MOVEMENTS : "moved by"
+  ORDER_LINES |o--o{ STOCK_MOVEMENTS : commits
+  REFUNDS |o--o{ STOCK_MOVEMENTS : returns
+  USERS |o--o{ STOCK_MOVEMENTS : records
+  USERS |o--o| CUSTOMERS : "signs in as"
+  COUNTRIES |o--o{ CUSTOMERS : "based in"
   CUSTOMERS ||--o{ ORDERS : places
-  ORDERS ||--|{ ORDER_LINES : contains
-  ORDERS ||--o{ SHIPMENTS : "sent in"
-  SHIPMENTS }o--o{ ORDER_LINES : carries
-  ORDERS ||--o{ REFUNDS : "refunded by"
   COUNTRIES ||--o{ ORDERS : "ships to"
-  SHIPPING_SERVICES ||--|{ FREIGHT_BANDS : "priced by"
   SHIPPING_SERVICES ||--o{ ORDERS : "delivered by"
+  SHIPPING_SERVICES ||--o{ FREIGHT_BANDS : "priced by"
+  ORDERS ||--|{ ORDER_LINES : contains
+  SKUS ||--o{ ORDER_LINES : "sold on"
+  ORDERS ||--o{ SHIPMENTS : "sent in"
+  SHIPMENTS ||--|{ SHIPMENT_LINES : packs
+  ORDER_LINES ||--o{ SHIPMENT_LINES : "shipped as"
+  ORDERS ||--o{ REFUNDS : "refunded by"
   CUSTOMERS ||--o{ RESTOCK_PLANS : has
   SKUS ||--o{ RESTOCK_PLANS : for
-  RESTOCK_PLANS ||--o{ ORDER_LINES : "reordered as"
+  RESTOCK_PLANS |o--|{ ORDER_LINES : "reordered as"
 ```
 
-Fifteen tables in four groups: **catalogue** (Categories, Subcategories, Products, SKUs), **stock** (Stock Adjustments), **shipping and config** (Countries, Shipping Services, Freight Bands, Settings) and **sales** (Customers, Orders, Order Lines, Shipments, Refunds, Restock Plans).
+`store_settings` and `bulk_tiers` stand alone.
 
 ## 4. Tables
 
-Types are Airtable field types. **PK** is the primary field. *fn* means only functions write it.
+Types are PostgreSQL types. `choice` is `text` limited to the listed values. `file` is a path to a file in object storage. Every table has `id bigint` as its primary key unless shown otherwise; it isn't repeated below.
 
 ### Catalogue
 
-**Categories**: the nine shop categories.
+**categories**: the nine shop categories.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Name **PK** | Single line text | "Pen Kits" |
-| Slug | Single line text | *unique*, URL segment `pen-kits`. Set once and never changed. |
-| Nav label | Single line text | Optional short name ("Blanks") |
-| Department | Single select | Make / Tools / Finish (mega menu grouping) |
-| Blurb | Long text | |
-| Image | Attachment | Category banner |
-| Sort | Number | |
-| Xero sales account | Single line text | Revenue account code for this category's lines, e.g. `200`. Splits sales by category in the P&L. |
-| Subcategories | Link → Subcategories | Inverse |
+| name | text | "Pen Kits" |
+| slug | text | Unique. URL segment, `pen-kits`. Set once, never changed. |
+| nav_label | text | Optional short menu name ("Blanks") |
+| department | choice | make, tools, finish (menu grouping) |
+| blurb | text | |
+| image | file | Category banner |
+| sort | integer | |
+| xero_sales_account | text | Revenue account code, e.g. `200`. Copied onto each order line, so the P&L splits sales by category. |
 
-**Subcategories**
+**subcategories**
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Label **PK** | Formula | `{Category name} & " › " & {Name}`, because names repeat across categories |
-| Name | Single line text | "Twist ballpoints" |
-| Slug | Single line text | *unique within category*, e.g. `twist` |
-| Category | Link → Categories | Exactly one |
-| Sort | Number | |
+| category_id | bigint → categories | Required |
+| name | text | "Twist ballpoints" |
+| slug | text | Unique with `category_id`, e.g. `twist` |
+| sort | integer | |
 
-**Products**: one row per product page.
+**products**: one row per product page.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Name **PK** | Single line text | "Slimline Twist Pen Kit" |
-| Product code | Single line text | *unique*, e.g. `PK-SLM`; the prefix of its SKUs |
-| Slug | Single line text | *unique*, URL `/p/<slug>`. Set once. |
-| Subcategory | Link → Subcategories | Exactly one; category via lookup |
-| Description | Long text | |
-| Specs | Long text | One `Label: value` per line ("Finished length: ~135mm") |
-| Option name | Single select | Plating / Pack / Grit / Ink / Size / Profile … (blank for single-SKU products) |
-| Facets | Single selects | One field per filter: Mechanism, Tube size, Refill, Fits kit, Drill size, Morse taper, Origin, Material, Type, Viscosity, Steel, Backing, Width, Fixing, Pack. Single selects keep values consistent, so the filters stay clean. |
-| Badge | Single select | Best seller, New, Value pack, Starter, Restock favourite, NZ native, Kiwi favourite |
-| **Needs** | Link → Products | Parts needed to make it: bushings, drill, mandrel ("Complete the kit") |
-| **Spares** | Link → Products | Replacement tubes, refills, mechanisms, clips, inserts |
-| **Instructions** | Attachment | Assembly PDF |
-| Images | Attachment | First image is the main one |
-| Restock eligible | Checkbox | Consumable: offers "Restock every N weeks" |
-| Active | Checkbox | Published on the site |
-| Sort | Number | Featured order |
-| SKUs | Link → SKUs | Inverse |
-| From price | Rollup | `MIN(SKUs.Price)` |
+| subcategory_id | bigint → subcategories | Required. The category comes through it. |
+| code | text | Unique, e.g. `PK-SLM`; the prefix of its SKU codes |
+| name | text | "Slimline Twist Pen Kit" |
+| slug | text | Unique. URL `/p/<slug>`. Set once. |
+| description | text | |
+| specs | text | One `Label: value` per line ("Finished length: ~135mm") |
+| option_label | text | What the SKUs vary by: Plating, Pack, Grit, Ink, Size … Blank for single-SKU products. |
+| badge | choice | best_seller, new, value_pack, starter, restock_favourite, nz_native, kiwi_favourite; or blank |
+| filter_values | many-to-many → filter_values | Through a join table (`product_id`, `filter_value_id`, unique together) |
+| instructions_pdf | file | Assembly PDF. Also offered on every part linked to the kit. |
+| restock_eligible | boolean | Consumable: offers "Restock every N weeks" |
+| active | boolean | Shown on the website |
+| sort | integer | Featured order |
+| created_at, updated_at | timestamptz | |
 
-*Needs* and *Spares* link the table to itself, one way. The site computes the reverse ("Fits these kits" / "Used with") from the same links, so each link is entered once, on the kit.
+**product_links**: the part links behind "Complete the kit", "Spares, refills & instructions" and "Fits these kits".
 
-**Airtable attachment URLs expire after a few hours.** The site build must download images and PDFs and serve its own copies, never hot-link them.
-
-**SKUs**: one row per sellable variant. This is where price, weight and stock live.
-
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| SKU **PK** | Single line text | *unique*, e.g. `KB-PK-SLM-CHR`. The join key for quick order, `stock.csv`, Stripe metadata and Xero line text. Never reuse a SKU. |
-| Product | Link → Products | Exactly one |
-| Option | Single line text | "Chrome"; "Standard" when the product has one SKU |
-| Price | Currency | NZD incl. GST, absolute (not a delta) |
-| Weight g | Number (integer) | Packed shipping weight per unit. Use the cubic (volumetric) weight for big, light items. |
-| Unit cost | Currency | Optional, NZD ex GST; for margin reports and a cost-of-goods journal |
-| Opening stock | Number | Count as at *Opening date* (stocktake or year-end roll-forward) |
-| Opening date | Date | |
-| Adjusted | Rollup | `SUM(Stock Adjustments.Qty change)`, only where *Archived* is unticked |
-| Sold | Rollup | `SUM(Order Lines.Qty committed)`, only where *Archived* is unticked |
-| **On hand** | Formula | `{Opening stock} + {Adjusted} - {Sold}`. Can go negative, which means oversold. |
-| Backorder | Checkbox | Can be ordered at zero stock |
-| ETA | Single line text | "mid-January", shown when on backorder |
-| Active | Checkbox | |
-| Sort | Number | Option order on the product page |
+| product_id | bigint → products | The kit. Cascades. |
+| part_id | bigint → products | The linked part. Check: `part_id <> product_id`. |
+| kind | choice | `needs` (bushings, drill, mandrel) or `spares` (tubes, refills, mechanisms, clips). Unique with `product_id` and `part_id`. |
+| sort | integer | Order shown on the kit |
 
-On hand is calculated, never typed in. Airtable has no transactions, so a stored count that two webhooks read and rewrite at the same time can lose a sale. Rollups have no such race. To correct stock, the owner adds a Stock Adjustment row.
+Each link is entered once, on the kit. A part's "Fits these kits" reads the same rows in reverse (`WHERE part_id = ?`), so the two directions can't drift apart.
+
+**product_images**
+
+| Column | Type | Rules and notes |
+|---|---|---|
+| product_id | bigint → products | Cascades |
+| sku_id | bigint → skus | Optional: the variant the photo shows, so choosing a plating shows that finish. Must belong to the same product. |
+| image | file | Web-sized copies are made on upload |
+| alt_text | text | Required |
+| sort | integer | The first is the main image |
+
+**filters**: the shop filters (Mechanism, Tube size, Refill, Drill size, Morse taper, Origin, Material, Type, Viscosity, Steel, Backing, Width, Fixing, Pack …).
+
+| Column | Type | Rules and notes |
+|---|---|---|
+| name | text | Unique, "Tube size" |
+| sort | integer | |
+
+**filter_values**
+
+| Column | Type | Rules and notes |
+|---|---|---|
+| filter_id | bigint → filters | Cascades |
+| value | text | Unique with `filter_id`, "7mm" |
+| sort | integer | |
+
+There's no "Fits kit" filter to maintain: it's generated from `product_links`.
+
+**skus**: one row per sellable variant. Price, weight and stock live here.
+
+| Column | Type | Rules and notes |
+|---|---|---|
+| product_id | bigint → products | Required |
+| code | text | Unique, e.g. `KB-PK-SLM-CHR`. The join key for quick order, Stripe line metadata and Xero line text. Never reused. |
+| option | text | "Chrome"; "Standard" when the product has one SKU. Unique with `product_id`. |
+| price_cents | integer | NZD incl. GST, absolute (not a difference from another SKU). Check: `>= 0`. |
+| weight_g | integer | Packed shipping weight per unit; cubic (volumetric) weight for big, light items. Check: `> 0`. |
+| unit_cost_cents | integer | Optional, ex GST, for margin reports |
+| on_hand | integer | Available to sell. Written only by the ledger (section 5); read-only in the admin. Negative means oversold. |
+| backorder | boolean | Can be ordered at zero stock |
+| backorder_eta | text | "mid-January", shown while on backorder |
+| active | boolean | |
+| sort | integer | Option order on the product page |
 
 ### Stock
 
-**Stock Adjustments**: every stock change that isn't a sale.
+**stock_movements**: the stock ledger. Rows are never updated or deleted; a mistake is corrected by another row.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| ID **PK** | Autonumber | |
-| SKU | Link → SKUs | |
-| Qty change | Number | Signed: +24 received, −1 damaged |
-| Reason | Single select | Received, Stocktake correction, Damaged / lost, Returned to stock, Write-off |
-| Reference | Single line text | Supplier invoice no., refund ID … |
-| Note | Long text | |
-| Created / Created by | Created time / Created by | Audit |
-| Archived | Checkbox | Set by the year-end roll-forward |
+| sku_id | bigint → skus | `PROTECT` |
+| qty_change | integer | Signed. Check: `<> 0`. |
+| reason | choice | opening, received, sale, cancelled, returned, stocktake, damaged, write_off |
+| balance_after | integer | `on_hand` after this row, so the ledger reads as a stock card |
+| order_line_id | bigint → order_lines | Required when reason is sale or cancelled, otherwise blank (check constraint) |
+| refund_id | bigint → refunds | Set on returned rows |
+| reference | text | Supplier invoice number, stocktake date … |
+| note | text | |
+| created_at | timestamptz | |
+| created_by_id | bigint → users | Who recorded it; blank for rows the store writes |
 
-Sales don't get a row here. The order line is the sale's record, so the log doesn't double in size.
+### Shipping and settings
 
-### Shipping and config
+**countries**
 
-**Countries**
-
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Code **PK** | Single line text | ISO 3166-1 alpha-2, e.g. `NZ` |
-| Name | Single line text | |
-| Zone | Single select | NZ / AU / INT. NZ is domestic (15% GST); AU and INT are export (zero-rated). |
-| Active | Checkbox | Offered at checkout |
+| code | char(2) | **Primary key.** ISO 3166-1 alpha-2, e.g. `NZ` |
+| name | text | |
+| zone | choice | nz, au, intl. `nz` is domestic (15% GST); `au` and `intl` are exports (zero-rated). |
+| active | boolean | Offered at checkout |
 
-**Shipping Services**
+**shipping_services**
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Name **PK** | Single line text | "Tracked courier" |
-| Code | Single line text | *unique*, stable ID used by the site and orders, e.g. `nz-cour` |
-| Zone | Single select | NZ / AU / INT |
-| ETA | Single line text | "Overnight to most addresses" |
-| Per extra kg | Currency | Charged per kg (or part) above the top band |
-| Pickup | Checkbox | No freight charge |
-| Active, Sort | Checkbox, Number | |
-| Freight Bands | Link → Freight Bands | Inverse |
+| code | text | Unique, stable ID used by the site and on orders, e.g. `nz-courier` |
+| name | text | "Tracked courier" |
+| zone | choice | nz, au, intl |
+| eta_text | text | "Overnight to most addresses" |
+| per_extra_kg_cents | integer | Charged per kg (or part) above the top band |
+| pickup | boolean | No freight charge, and no bands |
+| active, sort | boolean, integer | |
 
-**Freight Bands**
+**freight_bands**
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Band **PK** | Formula | `{Service name} & " ≤ " & {Max kg} & " kg"` |
-| Service | Link → Shipping Services | |
-| Max kg | Number (2 dp) | Upper bound of the band, inclusive |
-| Price | Currency | NZD; incl. GST for NZ services |
+| service_id | bigint → shipping_services | Cascades |
+| max_weight_g | integer | Upper bound in grams, inclusive. Unique with `service_id`. |
+| price_cents | integer | Incl. GST for NZ services |
 
-Freight = the first band with `Max kg ≥ packed weight`, plus `Per extra kg` above the top band, plus the rural surcharge when it applies. Packed weight = Σ(SKU weight × qty) + the packing allowance. **There is no free-shipping rule anywhere.** Rural delivery is a per-parcel surcharge on an address, not a separate service. The site can still present it as a choice.
+Freight = the first band with `max_weight_g >= packed weight`, plus `per_extra_kg_cents` for each kg (or part) above the top band, plus `rural_surcharge_cents` when it applies. Packed weight = Σ(`weight_g` × qty) + `packing_allowance_g`. **There is no free-shipping rule anywhere.** Rural delivery is a surcharge on an address, not a separate service.
 
-**Settings**: key/value config the owner can change without a deploy.
+**store_settings**: one row of typed settings the owner changes in the admin.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Key **PK** | Single line text | |
-| Value | Single line text | Parsed by code |
-| Notes | Long text | What it does |
+| id | integer | Always 1 (check constraint), so there's only ever one row |
+| packing_allowance_g | integer | e.g. 150 |
+| rural_surcharge_cents | integer | e.g. 550 |
+| low_stock_threshold | integer | "Only N left" and the low-stock list, e.g. 5 |
+| restock_discount_pct | numeric(5,2) | e.g. 5.00 |
+| default_terms_days | integer | Invoice terms for trade orders |
+| xero_freight_account, xero_clearing_account | text | Xero account codes |
+| xero_tax_domestic, xero_tax_export | text | `OUTPUT2` and `ZERORATED`; confirm with `GET /TaxRates` on the organisation and with the accountant |
 
-Keys:
-- **Pricing:** `bulk_tier_1_min` = 5, `bulk_tier_1_off` = 0.08, `bulk_tier_2_min` = 10, `bulk_tier_2_off` = 0.15, `restock_discount` = 0.05, `gst_rate` = 0.15
-- **Stock and freight:** `low_stock_threshold` = 5, `packing_allowance_g` = 150, `rural_surcharge` = 5.50
-- **Xero and orders:** `xero_freight_account`, `xero_stripe_clearing_account`, `xero_tax_domestic` = `OUTPUT2`, `xero_tax_export` = `ZERORATED` (confirm both with `GET /TaxRates` on the org), `invoice_terms_days`, `order_number_offset` = 10000
+**bulk_tiers**: automatic quantity discounts.
+
+| Column | Type | Rules and notes |
+|---|---|---|
+| min_qty | integer | Unique. Units of one product, mixing its variants, e.g. 5 and 10. |
+| discount_pct | numeric(5,2) | e.g. 8.00 and 15.00 |
 
 ### Sales
 
-**Customers**
+**customers**: one row per buyer, with or without a login.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Email **PK** | Email | *unique*, lower-cased; upsert key |
-| First name, Last name | Single line text | |
-| Company / club | Single line text | |
-| Phone | Phone | |
-| Type | Single select | Retail, Trade, Club, School |
-| Invoice allowed | Checkbox | May pay by bank transfer on invoice |
-| Terms days | Number | Xero due date offset for invoice orders |
-| Address line 1, line 2, Suburb, City, Postcode | Single line text | Default address, used to prefill checkout |
-| Country | Link → Countries | |
-| Marketing consent | Checkbox | Opt-in at checkout (Unsolicited Electronic Messages Act) |
-| Consent date | Date | |
-| Stripe customer ID | Single line text | *fn*, `cus_…` |
-| Xero contact ID | Single line text | *fn*, GUID |
-| Notes | Long text | |
-| Orders, Restock Plans | Links | Inverse |
-| Order count, Lifetime spend, Last order | Count, Rollup, Rollup | Over paid orders |
+| email | text | Unique ignoring case (unique index on `lower(email)`) |
+| user_id | bigint → users | Optional, unique. Set when the customer creates a login for My Workshop. |
+| first_name, last_name, company, phone | text | |
+| type | choice | retail, trade, club, school |
+| invoice_allowed | boolean | May pay by bank transfer on invoice |
+| terms_days | integer | Optional; overrides `default_terms_days` |
+| address_line1, address_line2, suburb, city, postcode | text | Default address, used to prefill checkout |
+| country_code | char(2) → countries | Optional |
+| marketing_consent_at | timestamptz | When they opted in at checkout; blank means no consent (Unsolicited Electronic Messages Act) |
+| stripe_customer_id | text | Unique, `cus_…`. Written by the store. |
+| xero_contact_id | uuid | Unique. Written by the store. |
+| notes | text | |
+| created_at | timestamptz | |
 
-Sign-in for "My Workshop" (history, usuals, reorder) uses an emailed magic link holding a short-lived signed token, so no sessions table is needed. "Your usuals" is derived from Order Lines. Saved items stay in the browser.
+"Your usuals" is derived from order lines. Saved items stay in the browser.
 
-**Orders**: written only by functions. The owner works them through views.
+**orders**: written only by the store. The owner works them through admin lists.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Order number **PK** | Formula | `"KB-" & ({Autonumber} + 10000)` |
-| Autonumber | Autonumber | Hidden |
-| Customer | Link → Customers | |
-| Email, First name, Last name, Company, Phone | Text fields | Snapshot |
-| Ship line 1, line 2, Suburb, City, Postcode | Single line text | Snapshot |
-| Ship country | Link → Countries | |
-| Zone | Lookup | From Ship country |
-| Rural | Checkbox | Rural surcharge applied |
-| Shipping service | Link → Shipping Services | |
-| Packed weight g | Number | Snapshot |
-| Freight | Currency | Snapshot of freight charged |
-| Items total | Rollup | `SUM(Order Lines.Line total)` |
-| Order total | Formula | `{Items total} + {Freight}` |
-| Amount charged | Currency | *fn*, from Stripe `amount_total`, or the Xero total for invoice orders |
-| Totals match | Formula | `ABS({Order total} - {Amount charged}) < 0.005`; a false value is a bug |
-| GST | Currency | *fn*, from the Xero invoice `TotalTax`, so it always equals the books |
-| Savings | Rollup | Bulk and restock discounts |
-| Payment method | Single select | Card, Apple / Google Pay, Afterpay, Bank transfer |
-| Payment status | Single select | Awaiting payment, Paid, Partially refunded, Refunded, Disputed, Cancelled |
-| Fulfilment status | Formula | From line rollups: Unfulfilled / Partially shipped / Shipped / Cancelled |
-| Qty ordered, Qty shipped, Qty cancelled | Rollups | Over Order Lines; feed the formula above |
-| Placed at, Paid at | Date (with time) | |
-| Customer note | Long text | From checkout |
-| Internal notes | Long text | |
-| Stripe checkout session ID | Single line text | *fn*, *unique*, `cs_…`; the **upsert key** for card orders |
-| Stripe payment intent ID | Single line text | *fn*, `pi_…`; needed for refunds and disputes |
-| Xero invoice ID, Xero invoice number | Single line text | *fn* |
-| Xero sync | Single select | *fn*: Pending, Synced, Error |
-| Xero error, Xero synced at | Long text, Date | *fn* |
-| Order Lines, Shipments, Refunds | Links | Inverse |
-| Archived | Checkbox | Year-end |
+| number | bigint | Unique. From a sequence starting at 10001. Shown as `KB-10001`; also the Xero invoice number. |
+| customer_id | bigint → customers | `PROTECT` |
+| email, first_name, last_name, company, phone | text | Snapshot |
+| ship_line1, ship_line2, ship_suburb, ship_city, ship_postcode | text | Snapshot |
+| ship_country_code | char(2) → countries | `PROTECT` |
+| tax_treatment | choice | gst_15 or zero_rated. Snapshot of the country's zone at the time of sale. |
+| shipping_service_id | bigint → shipping_services | `PROTECT` |
+| shipping_service_name | text | Snapshot |
+| rural | boolean | Rural surcharge applied |
+| packed_weight_g | integer | Snapshot |
+| items_cents, freight_cents, total_cents | integer | Snapshot of what was sent to Stripe. Check: `total_cents = items_cents + freight_cents`. |
+| amount_charged_cents | integer | From Stripe `amount_total`, or the Xero total for invoice orders. A difference from `total_cents` is flagged. |
+| gst_cents | integer | From the Xero invoice `TotalTax`, so it always equals the books |
+| payment_method | choice | card, wallet, afterpay, bank_transfer |
+| payment_status | choice | awaiting, paid, failed, cancelled. Refund state is derived from refunds. |
+| disputed_at | timestamptz | Set by `charge.dispute.created` |
+| invoice_due_date | date | Bank-transfer orders |
+| placed_at, paid_at | timestamptz | |
+| customer_note, internal_note | text | |
+| stripe_checkout_session_id | text | Unique, `cs_…`. Makes the payment webhook safe to repeat. |
+| stripe_payment_intent_id | text | `pi_…`; needed for refunds and disputes |
+| xero_invoice_id | uuid | |
+| xero_status | choice | pending, synced, error |
+| xero_error, xero_synced_at | text, timestamptz | |
 
-Payment and fulfilment are separate statuses, so "paid but half shipped" never needs its own state.
+**order_lines**
 
-**Order Lines**
-
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Line **PK** | Formula | `{Order number} & " · " & {SKU code}` |
-| Line key | Single line text | *fn*, *unique*: `<checkout session ID>:<SKU>[:restock]`; the **upsert key**, so a re-delivered webhook can't duplicate lines |
-| Order | Link → Orders | |
-| SKU | Link → SKUs | Drives the stock rollup |
-| SKU code, Description | Single line text | Snapshot ("Slimline Twist Pen Kit, Chrome") |
-| Qty | Number | |
-| Unit list price | Currency | Snapshot of `SKUs.Price` |
-| Discount | Percent | Combined bulk / restock discount |
-| Discount reason | Multiple select | Bulk 5+, Bulk 10+, Restock |
-| Unit price | Currency | Charged per unit. Incl. GST for NZ, GST-exclusive for exports. Rounded once (see Conventions). |
-| Line total | Formula | `{Qty} * {Unit price}` |
-| Weight g | Number | Snapshot per unit |
-| Sales account | Lookup | SKU → Product → Category → Xero sales account |
-| Committed | Checkbox | *fn*: ticked when the order is paid (card) or placed (invoice orders) |
-| Qty committed | Formula | `IF({Committed}, {Qty} - {Qty cancelled}, 0)`, summed by `SKUs.Sold` |
-| Qty backordered | Number | *fn*: units beyond stock on hand at order time |
-| Qty shipped | Number | Updated at dispatch |
-| Qty cancelled | Number | Releases stock automatically |
-| Shipments | Link → Shipments | |
-| Restock plan | Link → Restock Plans | Line created by, or starting, a plan |
-| Archived | Checkbox | Year-end |
+| order_id | bigint → orders | Cascades |
+| line_no | integer | Unique with `order_id` |
+| sku_id | bigint → skus | `PROTECT` |
+| sku_code, description | text | Snapshot ("Slimline Twist Pen Kit, Chrome") |
+| qty | integer | Check: `> 0` |
+| unit_list_price_cents | integer | Snapshot of `skus.price_cents` |
+| unit_price_cents | integer | Charged per unit after discounts: incl. GST for NZ, GST-exclusive for exports. Rounded once, and **the same cents go to Stripe and Xero**. |
+| discount_reason | text | bulk 5+, bulk 10+, restock (comma-separated when combined) |
+| weight_g | integer | Snapshot per unit |
+| sales_account_code | text | Snapshot of the category's Xero sales account |
+| committed_at | timestamptz | When stock was taken: card order paid, or invoice order placed |
+| qty_backordered | integer | Units beyond stock when committed |
+| qty_cancelled | integer | Check: `between 0 and qty`. Each increase writes a cancelled stock movement. |
+| restock_plan_id | bigint → restock_plans | The plan this line started, or a reorder from one |
 
-**Shipments**: one per parcel. An order can have several, for example when backorders follow later.
+**shipments**: one per parcel. An order can have several, for example when backorders follow later.
 
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Shipment **PK** | Autonumber or formula | |
-| Order | Link → Orders | |
-| Lines | Link → Order Lines | What's in the box |
-| Carrier | Single select | NZ Couriers, NZ Post, … |
-| Tracking number | Single line text | |
-| Tracking URL | Formula | From carrier + number |
-| Parcel weight g | Number | Actual weight |
-| Courier cost | Currency | Optional, ex GST, for freight-margin checks |
-| Status | Single select | Packed, Dispatched, Delivered |
-| Dispatched at | Date (with time) | Triggers the tracking email |
+| order_id | bigint → orders | |
+| carrier | choice | nz_couriers, nz_post, … |
+| tracking_number | text | The tracking link is built from carrier and number |
+| parcel_weight_g | integer | Actual weight |
+| courier_cost_cents | integer | Optional, ex GST, for freight-margin checks |
+| status | choice | packed, dispatched, delivered |
+| dispatched_at | timestamptz | Setting it sends the tracking email |
 
-Partial quantities are tracked by `Order Lines.Qty shipped`, so there's no per-line shipment table. That table is worth adding only if you need to know exactly which parcel carried which units.
+**shipment_lines**: what went in each parcel.
 
-**Refunds**: faults, damage, wrong items and cancellations only (no change-of-mind returns).
-
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Refund **PK** | Autonumber or formula | |
-| Order | Link → Orders | |
-| Stripe refund ID | Single line text | *fn*, *unique*, `re_…`; upsert key (blank for bank-transfer refunds) |
-| Amount | Currency | |
-| Reason | Single select | Faulty, Damaged in transit, Wrong item, Not supplied / cancelled, Other |
-| Lines | Link → Order Lines | Optional, for reporting |
-| Status | Single select | Pending, Succeeded, Failed |
-| Created at | Date (with time) | |
-| Xero credit note ID | Single line text | *fn* |
-| Xero sync, Xero error | Single select, Long text | *fn* |
+| shipment_id | bigint → shipments | Cascades |
+| order_line_id | bigint → order_lines | Unique with `shipment_id` |
+| qty | integer | Check: `> 0`. The store refuses more than is left to ship. |
 
-If refunded goods go back on the shelf, add a Stock Adjustment ("Returned to stock", reference = refund).
+**refunds**: money returned, for faults, damage, wrong items and cancellations only (no change-of-mind returns).
 
-**Restock Plans**
-
-| Field | Type | Notes |
+| Column | Type | Rules and notes |
 |---|---|---|
-| Plan **PK** | Formula | Customer + SKU |
-| Customer | Link → Customers | |
-| SKU | Link → SKUs | Product must be *Restock eligible* |
-| Qty | Number | |
-| Every weeks | Number | 4 / 6 / 8 / 12 / 16 |
-| Next due | Date | Last order date + interval |
-| Status | Single select | Active, Paused, Cancelled |
-| Last reminded | Date | *fn* |
-| Order Lines | Link → Order Lines | Inverse: the line that started it and the reorders |
+| order_id | bigint → orders | |
+| amount_cents | integer | Check: `> 0`. The store refuses refunds totalling more than `amount_charged_cents`. |
+| reason | choice | faulty, damaged_in_transit, wrong_item, not_supplied, other |
+| status | choice | pending, succeeded, failed |
+| created_at | timestamptz | |
+| stripe_refund_id | text | Unique, `re_…`. Blank for bank-transfer refunds. |
+| xero_credit_note_id | uuid | |
+| xero_status, xero_error | choice, text | |
 
-## 5. Flows
+Goods that go back on the shelf get a `returned` stock movement pointing at the refund. Money and stock are recorded separately because either can happen without the other.
 
-**Publish the catalogue.** The site build reads Categories, Subcategories, Products, SKUs, Countries, Shipping Services, Freight Bands and Settings (active rows only). It writes the catalogue JSON that replaces `assets/js/data.js` and downloads attachments. `scripts/airtable-stock.mjs` writes `assets/stock.csv` from `SKUs` (SKU, On hand, Backorder, ETA). The build fails on duplicate SKUs or slugs, broken links, or missing weights or prices.
+**restock_plans**
+
+| Column | Type | Rules and notes |
+|---|---|---|
+| customer_id | bigint → customers | |
+| sku_id | bigint → skus | Unique with `customer_id`. The product must be restock eligible. |
+| qty | integer | |
+| every_weeks | integer | 4, 6, 8, 12 or 16 |
+| next_due | date | |
+| status | choice | active, paused, cancelled |
+| last_reminded_at | timestamptz | |
+
+### Built into Django
+
+**users**: Django's `auth_user`, used for the owner's admin login, helpers' logins (with groups and permissions), and customers' logins for My Workshop. `is_staff` decides who can use the admin. Passwords are stored as hashes.
+
+## 5. Stock ledger
+
+| Reason | Sign | Written when | Links to |
+|---|---|---|---|
+| opening | + | At switch-over, from the stocktake count | |
+| received | + | A delivery is recorded | reference = supplier invoice |
+| sale | − | A line is committed: card order paid, or invoice order placed | order line |
+| cancelled | + | `qty_cancelled` goes up (unpaid invoice, cancelled backorder) | order line |
+| returned | + | Refunded goods go back on the shelf | refund |
+| stocktake | ± | The stocktake screen records a difference | |
+| damaged, write_off | − | Damaged, lost or written off | |
+
+**Writing a movement.** One function does it, in one transaction:
+1. Lock the SKU rows involved, in `id` order (`SELECT … FOR UPDATE`), so two transactions can't deadlock.
+2. Insert the movement with `balance_after = on_hand + qty_change`.
+3. Set `skus.on_hand = balance_after`.
+
+Two payments for the last unit are therefore handled one after the other. The second still commits, because the customer has paid: its line records `qty_backordered`, `on_hand` goes negative, and the SKU shows in the *Oversold* list.
+
+**Available versus on the shelf.** `on_hand` is stock available to sell, so it drops when an order is paid, not when it's packed. The physical count is `on_hand` plus committed units not yet shipped. The stocktake screen does this sum for you: correction = counted − (`on_hand` + committed, unshipped units).
+
+**Checked daily.** The daily job confirms that every SKU's `on_hand` equals the sum of its movements and its latest `balance_after`, and emails an alert if not.
+
+## 6. Derived values
+
+Calculated when read, never stored:
+
+| Value | From |
+|---|---|
+| A product's category | `subcategories.category_id` |
+| "From" price | `MIN(skus.price_cents)` over the product's active SKUs |
+| "Fits these kits" on a part | `product_links` where `part_id` is the part |
+| "Fits kit" filter | The same links |
+| Qty shipped on a line | `SUM(shipment_lines.qty)` |
+| Qty still to ship | `qty − qty_cancelled − qty shipped` (counted only once committed) |
+| Fulfilment status | From the lines: unfulfilled, partially shipped, shipped or cancelled |
+| Refunded amount and state | `SUM(refunds.amount_cents)` where succeeded; partly or fully refunded against `amount_charged_cents` |
+| Savings on an order | `SUM((unit_list_price_cents − unit_price_cents) × qty)` |
+| Customer order count, lifetime spend, last order | Over the customer's paid orders |
+| Low stock, oversold | `skus.on_hand` against `low_stock_threshold` and 0 |
+| Tracking link | Carrier URL template plus `tracking_number` |
+
+At this size these are cheap queries. If a list ever gets slow, the fix is an index or a database view, not a stored copy.
+
+## 7. Flows
 
 **Card checkout (Stripe Checkout).**
-1. The browser sends `{sku, qty, restock weeks?}[]`, country, service code and the rural flag to `create-checkout`.
-2. The function re-reads those SKUs live from Airtable. It recomputes prices, discounts, packed weight and freight server-side and never trusts browser prices. It rejects quantities above `On hand` unless *Backorder* is ticked.
+1. The browser sends `{sku, qty, restock_weeks?}[]`, the country code, the service code and the rural flag to the checkout view.
+2. The view reads those SKUs from the database and never trusts browser prices. It works out:
+   - bulk tiers per product, counting across variants, and the restock discount
+   - unit prices in cents; for exports, `price × 20/23`, rounded per unit
+   - packed weight and freight
+
+   It refuses quantities above `on_hand` unless the SKU allows backorder.
 3. It creates the Checkout Session:
-   - Each line uses `price_data` with the unit amount in cents and `product_data.metadata = {sku, list_price, discount_reason, restock_weeks}`. Session metadata has a 500-character value limit, so the cart doesn't go there.
+   - Each line uses `price_data` with the unit amount in cents and `product_data.metadata = {sku, list_price_cents, discount_reason, restock_weeks}`. Session metadata has a 500-character value limit, so the cart doesn't go there.
    - One `shipping_options` fixed amount for the chosen service.
    - `shipping_address_collection.allowed_countries = [country]`, so freight and GST can't change after pricing.
-   - `customer_creation: 'always'`, or `customer` when the customer already has a Stripe ID.
-4. `checkout.session.completed` with `payment_status = paid` triggers `stripe-webhook`. The function then:
-   - upserts the Customer on Email (saving the Stripe customer ID)
-   - upserts the Order on the checkout session ID
-   - reads the lines with `listLineItems` (`expand[]=data.price.product`), upserts Order Lines on Line key and ticks Committed
-   - creates Restock Plans for restock lines
-   - writes the order number back to the PaymentIntent metadata, and runs the Xero sync
+   - `customer` when the customer already has a Stripe ID, otherwise `customer_creation: 'always'`.
+4. `checkout.session.completed` with `payment_status = paid` runs one transaction:
+   - finds or creates the customer by email and saves the Stripe customer ID
+   - inserts the order. The unique `stripe_checkout_session_id` turns a repeated or simultaneous delivery into a no-op.
+   - reads the lines with `listLineItems` (`expand[]=data.price.product`) and inserts the order lines
+   - commits stock (section 5) and creates restock plans for restock lines
+   - sets `payment_status = paid`, `amount_charged_cents` and `xero_status = pending`
 
-   If `payment_status` is `unpaid` (an asynchronous method), it creates the order as *Awaiting payment* and commits on `checkout.session.async_payment_succeeded`.
-5. The success page polls `order-status?session=cs_…` until the order exists, then shows the order number.
+   After the transaction, the order number is written to the PaymentIntent metadata.
 
-Checkout needs no stock reservation at this volume. Two people buying the last unit together results in On hand −1, which shows in the *Oversold* view and is handled as a backorder.
+   If `payment_status` is `unpaid` (a delayed method), the order is created as *awaiting* and commits on `checkout.session.async_payment_succeeded`, or becomes *failed* on `_failed`.
+5. The success page asks for the order by session ID until it exists, then shows the order number.
 
-**Xero sync** (per order: idempotent, retried by a scheduled function every 15 minutes while *Pending* or *Error*):
-1. **Contact:** use `Xero contact ID`, or find one by email, or create one. Contact names must be unique in Xero, so on a clash append the email. Save the ContactID.
-2. **Invoice:** `ACCREC`, `InvoiceNumber` = `Reference` = order number, `Status: AUTHORISED`, `LineAmountTypes: Inclusive`.
-   - One line per order line: description = Description + SKU, `UnitAmount` = Unit price, `AccountCode` = Sales account, `TaxType` = domestic or export.
+**Xero sync** (scheduled job every 15 minutes, for orders and refunds with `xero_status` pending or error; each step is skipped if already done):
+1. **Contact:** use `xero_contact_id`, or find one by email, or create one. Contact names must be unique in Xero, so on a clash append the email. Save the ContactID.
+2. **Invoice:** `ACCREC`, `InvoiceNumber` and `Reference` = the order number, `Status: AUTHORISED`, `LineAmountTypes: Inclusive`.
+   - One line per order line: description + SKU code, `UnitAmount` = `unit_price_cents`, `AccountCode` = `sales_account_code`, `TaxType` from `tax_treatment` and store settings.
    - One freight line on `xero_freight_account`.
-   - Send `Idempotency-Key: <order number>`, and skip the step if `Xero invoice ID` is already set.
-   - Save the InvoiceID, number and `TotalTax` → `GST`.
-3. **Payment** (card orders): `PUT /Payments` for the full amount to `xero_stripe_clearing_account`, dated when paid, reference = PaymentIntent ID.
-4. **Fees and payouts:** no code. Xero's Stripe bank feed brings charges, fees and payouts into the clearing account. A bank rule codes the fees, and the owner matches charges to the payments above. Payouts reconcile as transfers to the main bank account.
+   - Send `Idempotency-Key: <order number>`. Save the InvoiceID and `TotalTax` → `gst_cents`.
+3. **Payment** (card orders): `PUT /Payments` for the full amount to `xero_clearing_account`, dated when paid, reference = PaymentIntent ID.
+4. **Bank-transfer orders:** the invoice is due on `invoice_due_date` and emailed through Xero's email-invoice endpoint. Each run fetches the awaiting invoices in one call; when Xero shows one as paid, the order becomes *paid*.
+5. **Refunds:** an `ACCRECCREDIT` credit note with the order's tax type, allocated to the invoice, plus a refund payment from the clearing account.
+6. **Fees and payouts:** no code. Xero's Stripe bank feed brings charges, fees and payouts into the clearing account. A bank rule codes the fees, and payouts reconcile as transfers to the main bank account.
 
-**Bank transfer (trade, club, school).** Only signed-in customers with *Invoice allowed* get this option.
-1. `place-invoice-order` creates the Order (*Awaiting payment*) with Committed lines, so stock is held.
-2. It creates the Xero invoice due in `Terms days` and emails it through Xero's email-invoice endpoint.
-3. The owner reconciles the deposit in Xero. Xero's invoice webhook triggers `xero-webhook`, which sets the order *Paid*, and it moves into the *To pack* view.
-4. Unpaid and cancelled: set `Qty cancelled` = `Qty` (stock returns) and void the Xero invoice.
+**Bank transfer (trade, club, school).** Only signed-in customers with `invoice_allowed` get this option.
+1. The order is created as *awaiting*, its lines are committed (stock is held), and `invoice_due_date` = placed date + terms.
+2. The Xero sync creates and emails the invoice.
+3. The owner reconciles the deposit in Xero, and the next run marks the order *paid*. It moves into *To pack*.
+4. If it's never paid: set `qty_cancelled = qty` on its lines (stock returns through cancelled movements), set `payment_status = cancelled`, and void the Xero invoice.
 
-**Dispatch and backorders.** The owner (or a label tool) creates a Shipment, links the lines, adds tracking and sets `Qty shipped`. Lines with `Qty shipped < Qty − Qty cancelled` stay in the *Backorders to fill* view until the next shipment.
+**Dispatch.** The owner (or a label tool) creates a shipment and its shipment lines with quantities, then adds the tracking number. Setting `dispatched_at` sends the tracking email. Lines with quantity still to ship stay in *Backorders to fill*.
 
 **Refund.**
-1. The refund is made in the Stripe dashboard. `charge.refunded` / `refund.updated` triggers an upsert of the Refund on the Stripe refund ID and updates the order's Payment status.
-2. The Xero sync creates an `ACCRECCREDIT` credit note with the order's tax type, allocates it to the invoice, and records the refund payment from the clearing account.
-3. `charge.dispute.created` sets *Disputed* and notifies the owner; disputes are handled manually.
+1. The refund is made in the Stripe dashboard.
+2. `charge.refunded` / `refund.updated` upserts the refund on `stripe_refund_id`, and the Xero sync creates the credit note.
+3. `charge.dispute.created` sets `disputed_at` and emails the owner. Disputes are handled by hand.
 
-**Restock reminder.** A daily function finds Active plans with `Next due ≤ today`. It emails a one-click reorder link (signed token: plan + SKU + qty) and sets `Last reminded`. Orders from that link carry the 5% Restock discount and move `Next due` on.
+**Restock reminder.** A daily job finds active plans due within three days that haven't been reminded for this cycle. It emails a one-click reorder link (a signed token for plan, SKU and qty) and sets `last_reminded_at`. Orders from that link carry the restock discount and move `next_due` on by `every_weeks`.
 
-**Stock corrections and year-end.** Every correction is a Stock Adjustment row. At year-end, or before the base nears its record limit, a script runs the roll-forward:
-1. Set each SKU's Opening stock = On hand and Opening date = today.
-2. Tick Archived on all order lines, orders and adjustments up to that date. On hand doesn't move, because the rollups skip archived rows.
-3. Duplicate the base as a read-only archive, then delete the archived rows from the live base. Xero keeps the financial record permanently.
+## 8. Admin lists
 
-## 6. Owner views
-
-| Table | View | Filter |
+| Table | List | Filter |
 |---|---|---|
-| Orders | To pack | Payment status = Paid, Fulfilment ≠ Shipped / Cancelled |
-| Orders | Awaiting payment | Payment status = Awaiting payment |
-| Orders | Xero problems | Xero sync = Error, or Totals match = false |
-| Order Lines | Backorders to fill | Committed, Qty shipped < Qty − Qty cancelled |
-| SKUs | Oversold | On hand < 0 |
-| SKUs | Low stock | 0 ≤ On hand ≤ low_stock_threshold, Active |
-| Restock Plans | Due this week | Active, Next due ≤ today + 7 |
+| orders | To pack | paid, not disputed, with quantity still to ship |
+| orders | Awaiting payment | `payment_status = awaiting` |
+| orders | Xero problems | `xero_status = error`, or `amount_charged_cents <> total_cents` |
+| orders | Disputed | `disputed_at` set |
+| order_lines | Backorders to fill | committed, quantity still to ship, SKU now in stock first |
+| skus | Oversold | `on_hand < 0` |
+| skus | Low stock | `0 <= on_hand <= low_stock_threshold`, active |
+| stock_movements | Stock card | One SKU's movements, newest first |
+| restock_plans | Due this week | active, `next_due <= today + 7` |
 
-## 7. Limits and safeguards
-
-- **API rate limit:** Airtable allows 5 requests per second per base. Batch writes 10 records per request. Cache catalogue reads in the checkout function for about 60 seconds.
-- **Record limits:** about 50,000 records per base on Team, 125,000 on Business. At around 10 orders a day the sales tables grow by roughly 30,000 records a year, so plan an annual roll-forward and archive (section 5).
-- **Tokens:**
-  - Airtable: separate personal access tokens, read-only for the build and read/write for functions, scoped to this base only.
-  - Xero: use a **Custom Connection** (client credentials, a small monthly fee), so no OAuth refresh token has to be stored.
-  - Stripe: verify the signature on every webhook.
-  - Tokens never reach the browser.
-- **Privacy (Privacy Act 2020):** customer data lives in Airtable, which hosts it in the US. Say so in the privacy policy, and limit who can access the base.
-
-## 8. From the prototype
+## 9. From the prototype and the current Airtable base
 
 | Prototype (`assets/js/data.js`) | Model |
 |---|---|
-| `CATEGORIES` with `subs` | Categories + Subcategories |
-| `p(cat, sub, code, name, price, opts)` | Products row, `code` → Product code |
-| `v: [[label, Δprice, weight×]]` | One SKUs row each, with absolute Price and Weight g |
-| `w` | `SKUs.Weight g` (× variant multiplier) |
-| `f` facets / `s` specs | Facet single selects / Specs |
-| `needs` / `spares` / `doc` | Needs / Spares links, Instructions attachment |
-| `badge`, `rc` | Badge, Restock eligible |
-| `a` (generated art) | Dropped; replaced by Images |
-| `assets/stock.csv` | `SKUs` On hand, Backorder, ETA (exported by `scripts/airtable-stock.mjs`) |
-| `SHIPPING`, `PACKING_G` | Shipping Services + Freight Bands; rural option → `rural_surcharge` |
-| `TIERS`, `LOW_STOCK`, restock 5% | Settings |
-| `DEMO_ORDERS`, localStorage orders | Orders + Order Lines |
+| `CATEGORIES` with `subs` | categories + subcategories |
+| `p(cat, sub, code, name, price, opts)` | products row, `code` → `products.code` |
+| `v: [[label, Δprice, weight×]]` | one skus row each, with absolute `price_cents` and `weight_g` |
+| `w` | `skus.weight_g` (× variant multiplier) |
+| `f` facets | filters + filter_values, except `Fits kit`, which comes from product_links |
+| `s` specs | `products.specs` |
+| `needs` / `spares` | product_links with kind `needs` / `spares` |
+| `doc` | `products.instructions_pdf` |
+| `badge`, `rc` | `badge`, `restock_eligible` |
+| `a` (generated art) | Dropped; replaced by product_images |
+| `assets/stock.csv` | One `opening` stock movement per SKU |
+| `SHIPPING`, `PACKING_G` | shipping_services + freight_bands (kg → grams); `packing_allowance_g`; rural option → `rural_surcharge_cents` |
+| `TIERS`, `LOW_STOCK`, restock 5% | bulk_tiers, store_settings |
+| `DEMO_ORDERS` | orders + order_lines, for the staging copy only |
 
-## 9. Open questions
+**The current Airtable base** is imported by a management command that reads a CSV export of each Airtable table and maps its columns onto these tables. It matches on SKU codes and slugs, so it can be re-run as the data is checked. At switch-over, the stocktake count becomes one `opening` movement per SKU.
 
-These confirm assumptions; the model works as drawn until they're answered.
+## 10. Open questions
 
-1. **Packs and sets** (10-packs, the Starter Set): are they pre-packed with their own stock (assumed), or put together from component stock at dispatch? If the latter, add a *Components* table and commit component quantities.
+These confirm assumptions. The model works as drawn until they're answered.
+
+1. **Packs and sets** (10-packs, the Starter Set): are they pre-packed with their own stock (assumed), or made up from parts at dispatch? If the latter, add `sku_components (sku_id, component_sku_id, qty)` and commit stock against the components.
 2. **Backorder freight:** is the second parcel free to the customer (assumed: freight is charged once, on the order)?
-3. **Trade pricing:** do trade, club or school customers get different prices, or only invoice terms (assumed)? Different prices would need a price-list table.
-4. **Label tool:** will a label tool (e.g. Starshipit) create shipments and push tracking? It would write the Shipments table.
-5. **Existing Xero setup:** which revenue, freight and clearing account codes should be used, and are there existing item codes to keep?
-6. **Airtable plan:** Team or Business? This sets the archive cadence.
+3. **Trade pricing:** do trade, club or school customers get different prices, or only invoice terms (assumed)? Different prices would add `price_lists` and `price_list_items`, with `customers.price_list_id`.
+4. **Label tool:** will a label tool (e.g. Starshipit) create shipments and tracking numbers? It would write shipments and shipment lines.
+5. **Xero setup:** which revenue, freight and clearing account codes, and are there existing item codes to keep?

@@ -3,6 +3,11 @@
 Client-facing ecommerce prototype for a NZ woodturning tools/parts/consumables business.
 Resume from here after a context reset.
 
+## Architecture decision and data model v2 (2026-12-01)
+- **Airtable is being removed.** Live store = one Django 5.2 LTS app + PostgreSQL + Django admin on DigitalOcean Sydney, Stripe Checkout, one Xero invoice per order via a 15-minute job. Full proposal: `docs/architecture.md` (no history of earlier iterations kept in it, by request).
+- **Data model v2** (`docs/data-model.md`, `assets/js/er.js`): 21 PostgreSQL tables + Django users; 24 diagram cards, 40 links (28 internal). Key changes from the Airtable-era model: stock ledger (`stock_movements`, sales included, `skus.on_hand` cached under row lock); `product_links` (kind needs/spares) instead of two self-links; `filters` / `filter_values` instead of 15 facet columns ("Fits kit" derived from links); `shipment_lines` with qty instead of a bare M2M + `qty_shipped`; typed `store_settings` + `bulk_tiers` instead of key/value; integer cents and grams everywhere; snapshots of tax treatment and Xero account on orders/lines; derived values (shipped qty, fulfilment, refund state, totals) never stored.
+- Page copy updated (data-model intro, order confirmation, prototype page "Path to a live store", quick order, restock). Prototype stock tooling (`stock.csv`, `scripts/airtable-stock.mjs`) left in place for the demo.
+
 ## Data model (2026-11-30)
 - `docs/data-model.md`: Airtable as system of record (15 tables), one Xero invoice per order, Airtable owns stock (calculated On hand, no stored count), reminder-email restocks. `scripts/airtable-stock.mjs` reads the SKUs table (On hand, Active only).
 - Interactive ER diagram at `#/data-model` (`assets/js/er.js`, lazy-loaded): 18 cards (15 tables + Website, Stripe, Xero), 34 crow's-foot links, select/trace, link-field jump, search, all-fields and integrations toggles, pan/zoom/pinch, deep links `?t=<table>`. The model is hand-copied in er.js: keep it in step with the doc.
